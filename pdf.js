@@ -255,7 +255,7 @@ function pdfBookingCells(b, today) {
   }
   const parts = [
     // No year in the date: the month title above the row has it.
-    [{ text: rangeLabel(b).replace(/ \d{4}$/, ''), bold: true }, days > 1 ? muted(`${days} days`) : null,
+    [{ text: rangeLabel(b).replace(/ \d{4}$/, ''), bold: true }, days > 1 ? muted(`${days} nights`) : null,
       now ? { text: days > 1 ? 'NOW' : 'TODAY', bold: true, color: PDF_COLORS.accent } : null],
     [{ text: b.service }],
     [{ text: b.clientName || '(no name)', bold: true }, { text: b.phone }],

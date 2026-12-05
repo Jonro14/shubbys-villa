@@ -14,6 +14,8 @@ const LS_META = APP_ID + '.meta';
 
 const SERVICES = ['Gathering', 'Malazi', 'Bridal', 'Party', 'Birthday', 'Baby Shower', 'Airbnb'];
 const PAID_TO = ['Peace', 'Shubby'];
+const SLEEP_SERVICES = ['Malazi', 'Airbnb'];
+const STAY_ROWS = 3;                   // stay lines that fit in a calendar day
 const NEW_OPTION = '__new';
 const COUNTRY_CODE = '255';            // Tanzania
 const CURRENCY = 'TZS';
@@ -135,6 +137,11 @@ const endOf = (b) => b.endDate || b.startDate;
 const isPast = (b) => endOf(b) < todayStr();
 const dayCount = (b) => Math.round((toUTC(endOf(b)) - toUTC(b.startDate)) / 86400000) + 1;
 const overlaps = (a, b) => a.startDate <= endOf(b) && b.startDate <= endOf(a);
+
+// A sleep-over (Malazi, Airbnb, or more than one day): its dates are NIGHTS, guests leave the day after the last one.
+const isStay = (b) => Boolean(b.endDate) || SLEEP_SERVICES.includes(b.service);
+const leaveDay = (b) => addDays(endOf(b), 1);
+const stayLabel = (b) => `${count(dayCount(b), 'night')} · leaves ${dayLabel(leaveDay(b))}`;
 
 function rangeLabel(b, withYear) {
   if (!b.endDate) return dayLabel(b.startDate, withYear);
@@ -778,19 +785,65 @@ function bookingsOn(day) {
   return state.bookings.filter((b) => b.startDate <= day && day <= endOf(b)).sort(byDate);
 }
 
-function calendarCell(day) {
+const leavingOn = (day) => state.bookings.filter((b) => isStay(b) && leaveDay(b) === day).sort(byDate);
+
+/** Every stay with the row of its line. It keeps the row, and may share it with one that leaves the day it arrives. */
+function stayRows() {
+  const leaves = [];                    // per row: when its last stay leaves
+  return state.bookings.filter(isStay).sort(byDate).map((b) => {
+    let row = leaves.findIndex((day) => day <= b.startDate);
+    if (row < 0) row = leaves.length;
+    leaves[row] = leaveDay(b);
+    return { b, row: Math.min(row, STAY_ROWS - 1) };
+  });
+}
+
+/** The pieces of stay lines of one day: from the middle of the arrival day to the middle of the leaving day. */
+function stayLines(day, stays) {
+  return stays.filter(({ b }) => b.startDate <= day && day <= leaveDay(b)).map(({ b, row }) => {
+    let part = 'through';
+    if (day === b.startDate) part = 'from';
+    else if (day === leaveDay(b)) part = 'to';
+    return h('i', { class: `stay ${part} row${row}${b.service === 'Airbnb' ? ' airbnb' : ''}`, 'data-id': b.id });
+  });
+}
+
+function calendarCell(day, stays) {
   const list = bookingsOn(day);
+  const leaving = leavingOn(day).length;
   const cls = ['day', list.length ? 'booked' : '', day === state.today ? 'today' : '',
     day === state.calDay ? 'selected' : ''].filter(Boolean).join(' ');
   return h('button', {
     type: 'button',
     class: cls,
     'data-day': day,
-    'aria-label': `${dayLabel(day, true)}, ${list.length ? count(list.length, 'booking') : 'free'}`,
+    'aria-label': `${dayLabel(day, true)}, ${list.length ? count(list.length, 'booking') : 'free'}`
+      + (leaving ? `, ${leaving} leaving` : ''),
     onclick: () => { state.calDay = day; render(); },
   },
   h('span', null, String(Number(day.slice(8)))),
-  h('span', { class: 'dots' }, list.slice(0, 3).map(() => h('i'))));
+  h('span', { class: 'dots' }, list.filter((b) => !isStay(b)).slice(0, 3).map(() => h('i'))),
+  stayLines(day, stays));
+}
+
+function legend() {
+  const item = (cls, label) => h('span', null, h('i', { class: cls, 'aria-hidden': 'true' }), label);
+  return h('div', { class: 'legend' },
+    item('key-dot', 'Day booking'), item('key-stay', 'Sleep-over'), item('key-stay airbnb', 'Airbnb'));
+}
+
+/** Under the calendar: who leaves on the chosen day, then what is booked on it. */
+function dayBookings(day) {
+  const list = bookingsOn(day);
+  const leaving = leavingOn(day);
+  const note = (text) => h('p', { class: 'day-note' }, text);
+  return [
+    h('h3', { class: 'part' }, dayLabel(day, true)),
+    leaving.length ? [note('Leaving this day'), leaving.map(card)] : null,
+    list.length ? [leaving.length ? note('Booked this day') : null, list.map(card)] : h('div', { class: 'empty' },
+      h('p', null, leaving.length ? 'Free for a new booking.' : 'Free day.'),
+      button('Add booking on this day', () => openForm(null, day), 'secondary')),
+  ];
 }
 
 function showMonth(month) {
@@ -806,8 +859,8 @@ function calendarScreen() {
   const length = Number(addDays(addMonths(month, 1) + '-01', -1).slice(8));
   const cells = [];
   for (let i = 0; i < blanks; i++) cells.push(h('span'));
-  for (let i = 0; i < length; i++) cells.push(calendarCell(addDays(first, i)));
-  const list = bookingsOn(state.calDay);
+  const stays = stayRows();
+  for (let i = 0; i < length; i++) cells.push(calendarCell(addDays(first, i), stays));
   return [header('Calendar'), h('main', null,
     h('div', { class: 'cal-head' },
       button('‹', () => showMonth(addMonths(month, -1)), 'round', { 'aria-label': 'Previous month' }),
@@ -816,11 +869,9 @@ function calendarScreen() {
     h('div', { class: 'cal-grid' },
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', { class: 'weekday' }, d)),
       cells),
+    legend(),
     month === state.today.slice(0, 7) ? null : button('Go to today', () => showMonth(state.today.slice(0, 7)), 'quiet'),
-    h('h3', { class: 'part' }, dayLabel(state.calDay, true)),
-    list.length ? list.map(card) : h('div', { class: 'empty' },
-      h('p', null, 'Free day.'),
-      button('Add booking on this day', () => openForm(null, state.calDay), 'secondary')))];
+    dayBookings(state.calDay))];
 }
 
 // ---------------------------------------------------------------- detail screen
@@ -870,11 +921,11 @@ function detailScreen() {
   if (!b) return [header('Booking', () => go({ name: back }))];
   const priced = b.price !== null;
   const advance = b.advance === null ? (priced ? 'Not recorded' : '') : fullMoney(b.advance);
-  const days = dayCount(b);
   return [header('Booking', () => go({ name: back })), h('main', { class: 'detail' },
     h('h2', { class: 'name' }, b.clientName || '(no name)'),
     h('div', { class: 'tags' }, serviceTag(b.service), badge(b)),
-    h('p', { class: 'when' }, rangeLabel(b, true), days > 1 ? ` (${days} days)` : ''),
+    h('p', { class: 'when' }, rangeLabel(b, true)),
+    isStay(b) ? h('p', { class: 'nights' }, stayLabel(b)) : null,
     contactButtons(b),
     h('dl', null,
       row('Price', priced ? fullMoney(b.price) : ''),
@@ -998,6 +1049,14 @@ function draftRange() {
   return { startDate, endDate: isDate(endDate) && endDate > startDate ? endDate : null };
 }
 
+/** For a sleep-over: shows what the chosen dates mean, so the leaving day is not typed as end date. */
+function stayHint() {
+  const range = draftRange();
+  const { service } = state.draft.values;
+  if (!range || !isStay({ ...range, service })) return null;
+  return h('p', { class: 'nights', id: 'stay-hint' }, stayLabel(range));
+}
+
 function overlapWarning() {
   const range = draftRange();
   if (!range) return null;
@@ -1106,7 +1165,7 @@ function formScreen() {
   const v = state.draft.values;
   const warning = h('div', { id: 'overlap' });
   const remaining = h('div', { class: 'remaining', id: 'remaining' });
-  const checkDates = () => fill(warning, overlapWarning());
+  const checkDates = () => fill(warning, stayHint(), overlapWarning());
   const checkMoney = () => {
     const price = parseMoney(v.price);
     const advance = parseMoney(v.advance) || 0;
@@ -1121,7 +1180,7 @@ function formScreen() {
   checkDates();
   checkMoney();
   return [header(state.draft.id ? 'Edit booking' : 'New booking', closeForm),
-  h('main', { class: 'form', oninput: clearErrors, onchange: clearErrors },
+  h('main', { class: 'form', oninput: clearErrors, onchange: (e) => { clearErrors(e); checkDates(); } },
     field('Start date', start),
     field('End date (only for more days)', end, clear),
     warning,
