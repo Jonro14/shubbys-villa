@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <!-- Rule: no external requests. The policy below makes the browser enforce it. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+  <!-- Rule: no external requests except the three Firebase addresses that share the bookings (sync.js).
+       The policy below makes the browser enforce it. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex">
   <title>Shubby's Villa</title>
@@ -27,6 +28,7 @@
   <div id="app"></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="pdf.js"></script>
+  <script src="sync.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

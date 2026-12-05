@@ -386,6 +386,14 @@ main.form { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
 .muted { color: var(--muted); }
 .version { margin-top: 30px; text-align: center; color: var(--muted); font-size: 13px; }
 
+/* ---------- sign-in and sharing ---------- */
+
+.signin form .btn.primary { margin-top: 16px; }
+.signin .field .btn.small { margin-top: 8px; }
+.signin .error:empty { display: none; }
+.signin > p.muted { margin-top: 16px; }
+.sync-line { font-weight: 700; }
+
 /* ---------- dialog and message ---------- */
 
 .overlay {

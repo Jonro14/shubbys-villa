@@ -1,6 +1,7 @@
 'use strict';
 
 /* Shubby's Villa - offline booking app. Spec: docs/APP_SPEC.md, data: docs/DATA.md. PDF: pdf.js.
+ * Sharing between devices: sync.js (docs/SYNC.md).
  * Sections: constants, helpers, dates, money, data model, storage, state, backup,
  * screens (list, calendar, detail, form, backup), start-up. */
 
@@ -249,6 +250,9 @@ function migrate(raw, fromVersion) {
   return b;
 }
 
+/** Is change time `a` after `b`? Compared as times: older records have no milliseconds, so text order can be wrong. */
+const isLater = (a, b) => (Date.parse(a) || 0) > (Date.parse(b) || 0);
+
 /** Adds `incoming` to `existing`. Same id: the most recently changed one wins. */
 function mergeBookings(existing, incoming) {
   const byId = new Map(existing.map((b) => [b.id, b]));
@@ -256,7 +260,7 @@ function mergeBookings(existing, incoming) {
   for (const b of incoming) {
     const old = byId.get(b.id);
     if (!old) result.added++;
-    else if (String(b.updatedAt) > String(old.updatedAt)) result.updated++;
+    else if (isLater(b.updatedAt, old.updatedAt)) result.updated++;
     else { result.same++; continue; }
     byId.set(b.id, b);
     result.toSave.push(b);
@@ -377,7 +381,8 @@ async function openStore() {
 let db = null;
 const state = {
   bookings: [],
-  meta: { customServices: [], customNames: [], lastBackup: null, appVersion: null },
+  meta: { customServices: [], customNames: [], lastBackup: null, appVersion: null,
+    account: null, sync: null, deleted: {} },        // sharing, see sync.js
   safeMode: false,
   version: '',
   screen: { name: 'list' },
@@ -407,18 +412,40 @@ async function loadData() {
     const value = await db.getMeta(key);
     if (value !== undefined) state.meta[key] = value;
   }
+  // A removal that was noted but not finished (app closed in the middle) is finished now.
+  const gone = state.bookings.filter((b) => state.meta.deleted[b.id] && !isLater(b.updatedAt, state.meta.deleted[b.id]));
+  for (const b of gone) await db.remove(b.id);
+  state.bookings = state.bookings.filter((b) => !gone.includes(b));
 }
 
 const findBooking = (id) => state.bookings.find((b) => b.id === id);
 
-async function saveBooking(b) {
+/** `wanted`, but always later than `previous`: a change made after another one must win, whatever the clocks say. */
+function laterThan(previous, wanted) {
+  const last = Date.parse(previous);
+  return Number.isNaN(last) || isLater(wanted, previous) ? wanted : new Date(last + 1).toISOString();
+}
+
+async function forgetDeleted(ids) {
+  if (!ids.some((id) => state.meta.deleted[id])) return;
+  await setMeta('deleted', Object.fromEntries(Object.entries(state.meta.deleted).filter(([id]) => !ids.includes(id))));
+}
+
+async function saveBooking(booking) {
+  const previous = findBooking(booking.id)?.updatedAt || state.meta.deleted[booking.id];
+  const b = { ...booking, updatedAt: laterThan(previous, booking.updatedAt) };
   await db.save([b]);
   state.bookings = [...state.bookings.filter((x) => x.id !== b.id), b];
+  await forgetDeleted([b.id]);
+  syncSoon();
 }
 
 async function deleteBooking(id) {
+  const at = laterThan(findBooking(id)?.updatedAt, new Date().toISOString());
+  await setMeta('deleted', { ...state.meta.deleted, [id]: at });       // noted first, so other devices remove it too
   await db.remove(id);
   state.bookings = state.bookings.filter((b) => b.id !== id);
+  syncSoon();
 }
 
 const serviceOptions = () => unique([...SERVICES, ...state.meta.customServices,
@@ -525,18 +552,12 @@ function readBackup(text) {
 
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-async function chooseImportMode(found) {
+/** Import only ever adds or updates: removing everything here would remove it on every device. */
+function confirmImport(found) {
   const have = state.bookings.length;
-  if (!have) {
-    return ask(`Add ${count(found, 'booking')}?`, null, [{ label: 'Add', value: 'add', cls: 'primary' }]);
-  }
-  const mode = await ask(`The file has ${count(found, 'booking')}`, `You have ${count(have, 'booking')} on this phone.`, [
-    { label: 'Add to my bookings', value: 'add', cls: 'primary' },
-    { label: 'Replace all', value: 'replace', cls: 'danger-outline' },
-  ]);
-  if (mode !== 'replace') return mode;
-  return ask('Replace all?', `Your ${count(have, 'booking')} on this phone will be deleted and replaced by the file.`,
-    [{ label: 'Yes, replace all', value: 'replace', cls: 'danger' }]);
+  return ask(have ? `The file has ${count(found, 'booking')}` : `Add ${count(found, 'booking')}?`,
+    'They are added on all your devices. Nothing is deleted.',
+    [{ label: have ? 'Add to my bookings' : 'Add', value: true, cls: 'primary' }]);
 }
 
 async function importFile(file) {
@@ -547,24 +568,21 @@ async function importFile(file) {
     result = { error: 'This file cannot be opened. Try again.' };
   }
   if (result.error) return tell('Not imported', result.error);
-  const mode = await chooseImportMode(result.bookings.length);
-  if (!mode) return undefined;
+  if (!await confirmImport(result.bookings.length)) return undefined;
   const skipped = result.skipped ? ` ${count(result.skipped, 'entry')} without a date could not be read.` : '';
   try {
-    let message;
-    if (mode === 'replace') {
-      await db.replaceAll(result.bookings);
-      state.bookings = result.bookings;
-      message = `${count(result.bookings.length, 'booking')} loaded.`;
-    } else {
-      const merge = mergeBookings(state.bookings, result.bookings);
-      await db.save(merge.toSave);
-      const ids = new Set(merge.toSave.map((b) => b.id));
-      state.bookings = [...state.bookings.filter((b) => !ids.has(b.id)), ...merge.toSave];
-      message = `Added: ${merge.added}. Updated: ${merge.updated}. Already there: ${merge.same}.`;
-    }
+    // A booking that was deleted and is in the file comes back: stamp it later than its removal.
+    const now = new Date().toISOString();
+    const { deleted } = state.meta;
+    const incoming = result.bookings.map((b) => (deleted[b.id] ? { ...b, updatedAt: laterThan(deleted[b.id], now) } : b));
+    const merge = mergeBookings(state.bookings, incoming);
+    await db.save(merge.toSave);
+    const ids = new Set(merge.toSave.map((b) => b.id));
+    state.bookings = [...state.bookings.filter((b) => !ids.has(b.id)), ...merge.toSave];
+    await forgetDeleted([...ids]);
+    syncSoon();
     go({ name: 'list' });
-    return tell('Done', message + skipped);
+    return tell('Done', `Added: ${merge.added}. Updated: ${merge.updated}. Already there: ${merge.same}.` + skipped);
   } catch (e) {
     return tell('Not imported', 'The bookings could not be saved. Nothing was changed. Try again.');
   }
@@ -598,16 +616,33 @@ function go(screen) {
   window.scrollTo(0, screen.name === 'list' ? state.listScroll : 0);
 }
 
-const SCREENS = { list: listScreen, calendar: calendarScreen, detail: detailScreen, form: formScreen, backup: backupScreen };
+const SCREENS = { list: listScreen, calendar: calendarScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
+  signin: signinScreen };
 const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['backup', 'Backup']];
 
 function render() {
+  // A device that never signed in shows only the sign-in. (Not when the database failed to open: show that problem.)
+  if (!state.meta.account && !state.safeMode) state.screen = { name: 'signin' };
   const root = document.getElementById('app');
   const name = state.screen.name;
   const main = TABS.some(([tab]) => tab === name);
   fill(root, SCREENS[name]());
   if (main) append(root, [addButton(), tabBar()]);
   document.body.classList.toggle('with-tabs', main);
+}
+
+let refreshResults = null;              // redraws only the cards of the list
+
+/** Draws again after news from another device, without disturbing what she is doing. */
+function refresh() {
+  const { name, id, from } = state.screen;
+  if (name === 'form' || name === 'signin') return;
+  if (name === 'detail' && !findBooking(id)) {
+    go({ name: from || 'list' });
+    toast('Deleted on another device');
+  } else if (name === 'list' && document.activeElement?.matches('.search, select.filter')) {
+    refreshResults();
+  } else render();
 }
 
 function header(title, back, action) {
@@ -728,6 +763,7 @@ function banners() {
   return [
     state.safeMode ? h('div', { class: 'banner warn' },
       'There is a problem opening your bookings. Close the app completely and open it again.') : null,
+    syncBanner(),
     backupIsOld() ? h('div', { class: 'banner' },
       h('span', null, state.meta.lastBackup ? 'No backup for over 30 days.' : 'No backup yet.'),
       button('Backup now', exportBackup, 'small')) : null,
@@ -774,6 +810,7 @@ function listScreen() {
     button('Money due', () => { f.moneyDue = !f.moneyDue; render(); }, 'filter' + (f.moneyDue ? ' active' : '')),
     filterSelect('Service', 'service', serviceOptions()),
     filterSelect('Paid to', 'paidTo', nameOptions()));
+  refreshResults = update;
   update();
   const pdf = state.bookings.length ? button('Share PDF', sharePDF, 'top-action') : null;
   return [header("Shubby's Villa", null, pdf), h('main', null, banners(), search, filters, segment, results)];
@@ -884,8 +921,10 @@ async function markPaid(b) {
   const ok = await ask('Mark fully paid?', `${b.clientName}: the whole price, ${fullMoney(b.price)}, is paid.`,
     [{ label: 'Yes, fully paid', value: true, cls: 'primary' }]);
   if (!ok) return;
+  const latest = findBooking(b.id);                    // it may have changed on another device meanwhile
+  if (!latest) return;
   try {
-    await saveBooking({ ...b, advance: b.price, updatedAt: new Date().toISOString() });
+    await saveBooking({ ...latest, advance: latest.price, updatedAt: new Date().toISOString() });
     render();
     toast('Marked as paid');
   } catch (e) {
@@ -894,7 +933,7 @@ async function markPaid(b) {
 }
 
 async function confirmDelete(b, back) {
-  const ok = await ask('Delete this booking?', `${b.clientName}, ${rangeLabel(b, true)}. This cannot be undone.`,
+  const ok = await ask('Delete this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It is deleted on all your devices. This cannot be undone.`,
     [{ label: 'Delete', value: true, cls: 'danger' }]);
   if (!ok) return;
   try {
@@ -1211,7 +1250,10 @@ function backupScreen() {
   const lastText = lastDay
     ? dayLabel(`${lastDay.getFullYear()}-${pad(lastDay.getMonth() + 1)}-${pad(lastDay.getDate())}`, true) : 'never';
   return [header('Backup'), h('main', { class: 'backup' },
-    h('p', null, 'Your bookings are only on this phone. Make a backup often and keep it safe, for example send it by WhatsApp.'),
+    h('p', null, 'Your bookings are the same on all your signed-in devices. Still make a backup now and then and keep it '
+      + 'safe, for example send it by WhatsApp.'),
+    state.safeMode ? null : h('p', { class: 'sync-line' }, syncText()),
+    cloudState.status === 'signin' ? button('Sign in', openSignIn, 'primary') : null,
     h('p', { class: 'muted' }, `${count(state.bookings.length, 'booking')} · Last backup: ${lastText}`),
     button('Export backup', exportBackup, 'primary'),
     button('Import backup', pickBackupFile, 'secondary'),
@@ -1262,6 +1304,8 @@ function showVersion(worker) {
     if (state.meta.appVersion && state.meta.appVersion !== e.data) toast('Updated');
     await setMeta('appVersion', e.data);
     if (state.screen.name === 'backup') render();
+    const shown = document.querySelector('.signin .version');      // do not redraw while she types
+    if (shown) shown.textContent = 'Version ' + e.data;
   };
   worker.postMessage({ type: 'version' }, [channel.port2]);
 }
@@ -1270,6 +1314,7 @@ function showVersion(worker) {
 function onResume() {
   if (document.visibilityState !== 'visible') return;
   navigator.serviceWorker?.getRegistration().then((reg) => reg?.update()).catch(() => {});
+  syncNow();
   if (state.today === todayStr()) return;
   state.today = todayStr();
   if (state.screen.name !== 'form') render();
@@ -1284,6 +1329,7 @@ async function start() {
   render();
   navigator.storage?.persist?.().catch(() => {});
   document.addEventListener('visibilitychange', onResume);
+  startSync();
 }
 
 start().catch((e) => {
