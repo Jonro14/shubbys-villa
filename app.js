@@ -1,0 +1,1219 @@
+'use strict';
+
+/* Shubby's Villa - offline booking app. Spec: docs/APP_SPEC.md, data: docs/DATA.md.
+ * Sections: constants, helpers, dates, money, data model, storage, state, backup,
+ * screens (list, calendar, detail, form, backup), start-up. */
+
+// ---------------------------------------------------------------- constants
+
+const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
+const DATA_VERSION = 1;                // bump + add a migration when the record changes
+const MIGRATIONS = {};                 // { 1: (booking) => bookingInVersion2 }
+const LS_BOOKINGS = APP_ID + '.bookings';
+const LS_META = APP_ID + '.meta';
+
+const SERVICES = ['Gathering', 'Malazi', 'Bridal', 'Party', 'Birthday', 'Baby Shower', 'Airbnb'];
+const PAID_TO = ['Peace', 'Shubby'];
+const NEW_OPTION = '__new';
+const COUNTRY_CODE = '255';            // Tanzania
+const CURRENCY = 'TZS';
+const BACKUP_DAYS = 30;
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+  'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// ---------------------------------------------------------------- DOM helpers
+
+/** Builds an element. Text is always set as text, so imported data cannot inject HTML. */
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  const props = attrs || {};
+  for (const [key, val] of Object.entries(props)) {
+    if (val === null || val === undefined || val === false) continue;
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), val);
+    else if (key === 'class') el.className = val;
+    else if (key !== 'value') el.setAttribute(key, val === true ? '' : val);
+  }
+  append(el, children);
+  if (props.value !== undefined) el.value = props.value;   // after the options of a <select>
+  return el;
+}
+
+function append(el, children) {
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child);
+  }
+}
+
+function fill(el, ...children) {
+  el.textContent = '';
+  append(el, children);
+}
+
+function button(label, onclick, cls, extra) {
+  return h('button', { type: 'button', class: 'btn ' + (cls || ''), onclick, ...extra }, label);
+}
+
+let toastTimer = 0;
+function toast(message) {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+/** In-app question. buttons: [{label, value, cls}]. Resolves with the value (Cancel = null). */
+function ask(title, text, buttons) {
+  return new Promise((resolve) => {
+    const close = (value) => { overlay.remove(); resolve(value); };
+    const overlay = h('div', { class: 'overlay' },
+      h('div', { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('h2', null, title),
+        text ? h('p', null, text) : null,
+        buttons.map((b) => button(b.label, () => close(b.value), b.cls)),
+        button('Cancel', () => close(null), 'quiet')));
+    document.body.append(overlay);
+  });
+}
+
+function tell(title, text) {
+  return new Promise((resolve) => {
+    const overlay = h('div', { class: 'overlay' },
+      h('div', { class: 'dialog', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
+        h('h2', null, title),
+        h('p', null, text),
+        button('OK', () => { overlay.remove(); resolve(); }, 'primary')));
+    document.body.append(overlay);
+  });
+}
+
+// ---------------------------------------------------------------- dates
+// Dates are 'YYYY-MM-DD' strings. Date objects are used in UTC only, to avoid time zone shifts.
+
+const pad = (n) => String(n).padStart(2, '0');
+const toUTC = (s) => new Date(s + 'T00:00:00Z');
+const fromUTC = (d) => d.toISOString().slice(0, 10);
+
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function isDate(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = toUTC(s);
+  return !Number.isNaN(d.getTime()) && fromUTC(d) === s;
+}
+
+function addDays(s, n) {
+  const d = toUTC(s);
+  d.setUTCDate(d.getUTCDate() + n);
+  return fromUTC(d);
+}
+
+function addMonths(month, n) {          // month: 'YYYY-MM'
+  const d = toUTC(month + '-01');
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return fromUTC(d).slice(0, 7);
+}
+
+const monthName = (month) => `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+
+/** 'Sat 5 Dec' (year added if asked or if it is not this year). */
+function dayLabel(s, withYear) {
+  const d = toUTC(s);
+  const text = `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)}`;
+  const year = s.slice(0, 4);
+  return withYear || year !== todayStr().slice(0, 4) ? `${text} ${year}` : text;
+}
+
+// The end date is the LAST booked day (inclusive).
+const endOf = (b) => b.endDate || b.startDate;
+const isPast = (b) => endOf(b) < todayStr();
+const dayCount = (b) => Math.round((toUTC(endOf(b)) - toUTC(b.startDate)) / 86400000) + 1;
+const overlaps = (a, b) => a.startDate <= endOf(b) && b.startDate <= endOf(a);
+
+function rangeLabel(b, withYear) {
+  if (!b.endDate) return dayLabel(b.startDate, withYear);
+  const [from, to] = [toUTC(b.startDate), toUTC(b.endDate)];
+  if (!withYear && b.startDate.slice(0, 7) === b.endDate.slice(0, 7)) {
+    return `${from.getUTCDate()} – ${to.getUTCDate()} ${MONTHS[to.getUTCMonth()].slice(0, 3)}`;
+  }
+  const short = (d) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)}`;
+  if (!withYear) return `${short(from)} – ${short(to)}`;
+  return `${dayLabel(b.startDate, true)} – ${dayLabel(b.endDate, true)}`;
+}
+
+// ---------------------------------------------------------------- money
+
+const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const fullMoney = (n) => `${CURRENCY} ${group(n)}`;
+
+function shortMoney(n) {
+  if (Math.abs(n) < 1000) return group(n);
+  const [whole, decimals] = String(n / 1000).split('.');
+  return group(Number(whole)) + (decimals ? '.' + decimals : '') + 'K';
+}
+
+/** Money still to collect. A booking without price never owes anything. */
+const dueOf = (b) => (b.price > 0 ? Math.max(0, b.price - (b.advance || 0)) : 0);
+
+/** {cls, text} for the badge, or null when there is no price (e.g. blocked days). */
+function moneyStatus(b) {
+  if (!(b.price > 0)) return null;
+  if (b.advance === null) return { cls: 'unknown', text: 'Advance not recorded' };
+  const due = dueOf(b);
+  return due > 0 ? { cls: 'due', text: 'Due ' + shortMoney(due) } : { cls: 'paid', text: 'Paid' };
+}
+
+/** Reads what she typed: '180000', '180,000', '180.000' or '180k'. '' -> null, nonsense -> NaN. */
+function parseMoney(text) {
+  const t = String(text).replace(/\s/g, '').toLowerCase();
+  if (t === '') return null;
+  const k = /^(\d+(?:[.,]\d+)?)k$/.exec(t);
+  if (k) return Math.round(Number(k[1].replace(',', '.')) * 1000);
+  if (/^\d+$/.test(t) || /^\d{1,3}([.,]\d{3})+$/.test(t)) return Number(t.replace(/[.,]/g, ''));
+  return NaN;
+}
+
+// ---------------------------------------------------------------- phone
+
+function whatsappNumber(phone) {
+  const text = String(phone).trim();
+  let digits = text.replace(/\D/g, '');
+  if (text.startsWith('+')) return digits;
+  if (digits.startsWith('00')) return digits.slice(2);
+  if (digits.length === 10 && digits.startsWith('0')) return COUNTRY_CODE + digits.slice(1);
+  if (digits.length === 9 && /^[67]/.test(digits)) return COUNTRY_CODE + digits;
+  return digits;
+}
+
+const telNumber = (phone) => String(phone).replace(/[^\d+]/g, '');
+
+// ---------------------------------------------------------------- data model
+
+function newId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const x = [...b].map((n) => n.toString(16).padStart(2, '0')).join('');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+function cleanNumber(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
+const cleanText = (v) => (v === null || v === undefined ? '' : String(v).trim());
+
+/** Fills defaults and keeps unknown fields. Returns null if the record has no valid start date. */
+function normalizeBooking(raw) {
+  if (!raw || typeof raw !== 'object' || !isDate(raw.startDate)) return null;
+  const now = new Date().toISOString();
+  return {
+    ...raw,
+    id: cleanText(raw.id) || newId(),
+    startDate: raw.startDate,
+    endDate: isDate(raw.endDate) && raw.endDate > raw.startDate ? raw.endDate : null,
+    service: cleanText(raw.service) || 'Other',
+    price: cleanNumber(raw.price),
+    advance: cleanNumber(raw.advance),
+    paidTo: cleanText(raw.paidTo),
+    adults: cleanNumber(raw.adults),
+    kids: cleanNumber(raw.kids),
+    guestsText: cleanText(raw.guestsText),
+    notes: cleanText(raw.notes),
+    clientName: cleanText(raw.clientName),
+    phone: cleanText(raw.phone),
+    createdAt: raw.createdAt || now,
+    updatedAt: raw.updatedAt || raw.createdAt || now,
+  };
+}
+
+function migrate(raw, fromVersion) {
+  let b = raw;
+  for (let v = fromVersion; v < DATA_VERSION; v++) b = MIGRATIONS[v](b);
+  return b;
+}
+
+/** Adds `incoming` to `existing`. Same id: the most recently changed one wins. */
+function mergeBookings(existing, incoming) {
+  const byId = new Map(existing.map((b) => [b.id, b]));
+  const result = { toSave: [], added: 0, updated: 0, same: 0 };
+  for (const b of incoming) {
+    const old = byId.get(b.id);
+    if (!old) result.added++;
+    else if (String(b.updatedAt) > String(old.updatedAt)) result.updated++;
+    else { result.same++; continue; }
+    byId.set(b.id, b);
+    result.toSave.push(b);
+  }
+  return result;
+}
+
+function unique(list) {
+  const seen = new Map();
+  for (const item of list) {
+    const text = cleanText(item);
+    if (text && !seen.has(text.toLowerCase())) seen.set(text.toLowerCase(), text);
+  }
+  return [...seen.values()];
+}
+
+// ---------------------------------------------------------------- storage
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    // Safari sometimes never answers the first open: give up after a while and retry.
+    const timer = setTimeout(() => reject(new Error('timeout')), 4000);
+    const req = indexedDB.open(APP_ID, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('bookings')) db.createObjectStore('bookings', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+    };
+    req.onsuccess = () => { clearTimeout(timer); resolve(req.result); };
+    req.onerror = () => { clearTimeout(timer); reject(req.error); };
+  });
+}
+
+function idbStore(first) {
+  let connection = first;
+  // One transaction per action: it is saved completely or not at all.
+  const attempt = (name, mode, work) => new Promise((resolve, reject) => {
+    const tx = connection.transaction(name, mode);
+    const req = work(tx.objectStore(name));
+    tx.oncomplete = () => resolve(req ? req.result : undefined);
+    tx.onerror = tx.onabort = () => reject(tx.error || new Error('not saved'));
+  });
+  // Safari can drop the connection while the app sleeps: reopen and repeat once (all actions are repeatable).
+  const run = (name, mode, work) => attempt(name, mode, work).catch(async () => {
+    connection = await openDB();
+    return attempt(name, mode, work);
+  });
+  return {
+    getAll: () => run('bookings', 'readonly', (s) => s.getAll()),
+    save: (list) => run('bookings', 'readwrite', (s) => { list.forEach((b) => s.put(b)); }),
+    remove: (id) => run('bookings', 'readwrite', (s) => { s.delete(id); }),
+    replaceAll: (list) => run('bookings', 'readwrite', (s) => { s.clear(); list.forEach((b) => s.put(b)); }),
+    getMeta: async (key) => {
+      const row = await run('meta', 'readonly', (s) => s.get(key));
+      return row ? row.value : undefined;
+    },
+    setMeta: (key, value) => run('meta', 'readwrite', (s) => { s.put({ key, value }); }),
+  };
+}
+
+function readJSON(key, fallback) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key));
+    return value === null ? fallback : value;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+/** Fallback when IndexedDB is not available. */
+function localStore() {
+  const all = () => readJSON(LS_BOOKINGS, []);
+  const write = (list) => localStorage.setItem(LS_BOOKINGS, JSON.stringify(list));
+  return {
+    getAll: async () => all(),
+    save: async (list) => {
+      const ids = new Set(list.map((b) => b.id));
+      write([...all().filter((b) => !ids.has(b.id)), ...list]);
+    },
+    remove: async (id) => write(all().filter((b) => b.id !== id)),
+    replaceAll: async (list) => write(list),
+    getMeta: async (key) => readJSON(LS_META, {})[key],
+    setMeta: async (key, value) => {
+      localStorage.setItem(LS_META, JSON.stringify({ ...readJSON(LS_META, {}), [key]: value }));
+    },
+  };
+}
+
+/** Bookings saved in the fallback on an earlier start are moved back into the database. */
+async function recoverFallback(db) {
+  const saved = readJSON(LS_BOOKINGS, []);
+  if (!saved.length) return;
+  const { toSave } = mergeBookings(await db.getAll(), saved);
+  await db.save(toSave);
+  const meta = readJSON(LS_META, {});
+  for (const key of ['customServices', 'customNames']) {
+    if (meta[key]) await db.setMeta(key, unique([...(await db.getMeta(key) || []), ...meta[key]]));
+  }
+  localStorage.removeItem(LS_BOOKINGS);
+  localStorage.removeItem(LS_META);
+}
+
+async function openStore() {
+  for (let attempt = 0; attempt < 2 && window.indexedDB; attempt++) {
+    try {
+      const db = idbStore(await openDB());
+      await recoverFallback(db);
+      return { db, safeMode: false };
+    } catch (e) {
+      console.warn('Database not available', e);
+    }
+  }
+  return { db: localStore(), safeMode: Boolean(window.indexedDB) };
+}
+
+// ---------------------------------------------------------------- state
+
+let db = null;
+const state = {
+  bookings: [],
+  meta: { customServices: [], customNames: [], lastBackup: null, appVersion: null },
+  safeMode: false,
+  version: '',
+  screen: { name: 'list' },
+  filters: { search: '', moneyDue: false, service: '', paidTo: '', past: false },
+  calMonth: todayStr().slice(0, 7),
+  calDay: todayStr(),
+  draft: null,
+  listScroll: 0,
+  today: todayStr(),
+};
+
+async function setMeta(key, value) {
+  state.meta[key] = value;
+  await db.setMeta(key, value);
+}
+
+async function loadData() {
+  const stored = (await db.getMeta('dataVersion')) || DATA_VERSION;
+  let list = await db.getAll();
+  if (stored < DATA_VERSION) {           // runs once after an update that changed the record
+    list = list.map((b) => migrate(b, stored));
+    await db.save(list);
+  }
+  if (stored <= DATA_VERSION) await db.setMeta('dataVersion', DATA_VERSION);
+  state.bookings = list.map(normalizeBooking).filter(Boolean);
+  for (const key of Object.keys(state.meta)) {
+    const value = await db.getMeta(key);
+    if (value !== undefined) state.meta[key] = value;
+  }
+}
+
+const findBooking = (id) => state.bookings.find((b) => b.id === id);
+
+async function saveBooking(b) {
+  await db.save([b]);
+  state.bookings = [...state.bookings.filter((x) => x.id !== b.id), b];
+}
+
+async function deleteBooking(id) {
+  await db.remove(id);
+  state.bookings = state.bookings.filter((b) => b.id !== id);
+}
+
+const serviceOptions = () => unique([...SERVICES, ...state.meta.customServices,
+  ...state.bookings.map((b) => b.service)]).filter((s) => s !== 'Other');
+const nameOptions = () => unique([...PAID_TO, ...state.meta.customNames,
+  ...state.bookings.map((b) => b.paidTo)]);
+
+const byDate = (a, b) => a.startDate.localeCompare(b.startDate) ||
+  endOf(a).localeCompare(endOf(b)) || a.clientName.localeCompare(b.clientName);
+
+// ---------------------------------------------------------------- backup, import, CSV
+
+function backupText() {
+  return JSON.stringify({
+    app: APP_ID,
+    dataVersion: DATA_VERSION,
+    exportedAt: new Date().toISOString(),
+    bookings: [...state.bookings].sort(byDate),
+  }, null, 2);
+}
+
+function csvCell(value) {
+  let text = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t]/.test(text)) text = "'" + text;      // never let a spreadsheet run it as a formula
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function csvText() {
+  const head = ['Start date', 'End date', 'Service', 'Client', 'Phone', 'Price', 'Advance',
+    'Remaining', 'Paid to', 'Adults', 'Kids', 'Guests', 'Notes'];
+  const rows = [...state.bookings].sort(byDate).map((b) => [
+    b.startDate, b.endDate, b.service, b.clientName,
+    b.phone.replace(/^(0\d{3})(\d{3})(\d{3})$/, '$1 $2 $3'),   // spaces keep the leading 0 in Excel
+    b.price, b.advance, b.price === null ? null : b.price - (b.advance || 0),
+    b.paidTo, b.adults, b.kids, b.guestsText, b.notes,
+  ]);
+  const lines = [head, ...rows].map((row) => row.map(csvCell).join(','));
+  return '﻿' + lines.join('\r\n') + '\r\n';        // BOM: Excel then reads UTF-8
+}
+
+/** iOS share sheet when possible, normal download otherwise. false = she closed the sheet. */
+async function shareFile(name, text, type) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const link = h('a', { href: url, download: name, target: '_blank', rel: 'noopener' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return true;
+}
+
+async function exportBackup() {
+  const done = await shareFile(`shubbys-villa-backup-${todayStr()}.json`, backupText(), 'application/json');
+  if (!done) return;
+  await setMeta('lastBackup', new Date().toISOString());
+  toast('Backup made');
+  render();
+}
+
+async function exportCSV() {
+  await shareFile(`shubbys-villa-${todayStr()}.csv`, csvText(), 'text/csv');
+}
+
+function readBackup(text) {
+  let data;
+  try {
+    data = JSON.parse(text.replace(/^﻿/, ''));
+  } catch (e) {
+    return { error: 'This file cannot be read. Choose a backup file (its name ends in .json).' };
+  }
+  if (!data || data.app !== APP_ID || !Array.isArray(data.bookings)) {
+    return { error: "This is not a Shubby's Villa backup. Choose another file." };
+  }
+  const version = Number(data.dataVersion) || 1;
+  if (version > DATA_VERSION) {
+    return { error: 'This backup is from a newer app. Connect to the internet, close the app, open it twice, then try again.' };
+  }
+  const bookings = data.bookings.map((b) => normalizeBooking(b && migrate(b, version))).filter(Boolean);
+  if (!bookings.length) return { error: 'There are no bookings in this file.' };
+  return { bookings, skipped: data.bookings.length - bookings.length };
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+async function chooseImportMode(found) {
+  const have = state.bookings.length;
+  if (!have) {
+    return ask(`Add ${count(found, 'booking')}?`, null, [{ label: 'Add', value: 'add', cls: 'primary' }]);
+  }
+  const mode = await ask(`The file has ${count(found, 'booking')}`, `You have ${count(have, 'booking')} on this phone.`, [
+    { label: 'Add to my bookings', value: 'add', cls: 'primary' },
+    { label: 'Replace all', value: 'replace', cls: 'danger-outline' },
+  ]);
+  if (mode !== 'replace') return mode;
+  return ask('Replace all?', `Your ${count(have, 'booking')} on this phone will be deleted and replaced by the file.`,
+    [{ label: 'Yes, replace all', value: 'replace', cls: 'danger' }]);
+}
+
+async function importFile(file) {
+  let result;
+  try {
+    result = readBackup(await file.text());
+  } catch (e) {
+    result = { error: 'This file cannot be opened. Try again.' };
+  }
+  if (result.error) return tell('Not imported', result.error);
+  const mode = await chooseImportMode(result.bookings.length);
+  if (!mode) return undefined;
+  const skipped = result.skipped ? ` ${count(result.skipped, 'entry')} without a date could not be read.` : '';
+  try {
+    let message;
+    if (mode === 'replace') {
+      await db.replaceAll(result.bookings);
+      state.bookings = result.bookings;
+      message = `${count(result.bookings.length, 'booking')} loaded.`;
+    } else {
+      const merge = mergeBookings(state.bookings, result.bookings);
+      await db.save(merge.toSave);
+      const ids = new Set(merge.toSave.map((b) => b.id));
+      state.bookings = [...state.bookings.filter((b) => !ids.has(b.id)), ...merge.toSave];
+      message = `Added: ${merge.added}. Updated: ${merge.updated}. Already there: ${merge.same}.`;
+    }
+    go({ name: 'list' });
+    return tell('Done', message + skipped);
+  } catch (e) {
+    return tell('Not imported', 'The bookings could not be saved. Nothing was changed. Try again.');
+  }
+}
+
+function pickBackupFile() {
+  // No "accept" filter: iOS sometimes greys out .json files saved from WhatsApp.
+  const input = h('input', { type: 'file', class: 'hidden', id: 'import-file' });
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    input.remove();
+    if (file) await importFile(file);
+  });
+  document.getElementById('import-file')?.remove();
+  document.body.append(input);
+  input.click();
+}
+
+function backupIsOld() {
+  if (!state.bookings.length) return false;
+  if (!state.meta.lastBackup) return true;
+  return Date.now() - Date.parse(state.meta.lastBackup) > BACKUP_DAYS * 86400000;
+}
+
+// ---------------------------------------------------------------- navigation
+
+function go(screen) {
+  if (state.screen.name === 'list') state.listScroll = window.scrollY;
+  state.screen = screen;
+  render();
+  window.scrollTo(0, screen.name === 'list' ? state.listScroll : 0);
+}
+
+const SCREENS = { list: listScreen, calendar: calendarScreen, detail: detailScreen, form: formScreen, backup: backupScreen };
+const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['backup', 'Backup']];
+
+function render() {
+  const root = document.getElementById('app');
+  const name = state.screen.name;
+  const main = TABS.some(([tab]) => tab === name);
+  fill(root, SCREENS[name]());
+  if (main) append(root, [addButton(), tabBar()]);
+  document.body.classList.toggle('with-tabs', main);
+}
+
+function header(title, back) {
+  return h('header', { class: 'top' },
+    back ? button('‹ Back', back, 'back') : null,
+    h('h1', null, title));
+}
+
+function tabBar() {
+  return h('nav', { class: 'tabs' }, TABS.map(([name, label]) => h('button', {
+    type: 'button',
+    class: 'tab tab-' + name + (state.screen.name === name ? ' active' : ''),
+    onclick: () => go({ name }),
+  }, h('span', { class: 'tab-icon', 'aria-hidden': 'true' }), label)));
+}
+
+function addButton() {
+  return h('button', {
+    type: 'button',
+    class: 'fab',
+    'aria-label': 'Add booking',
+    onclick: () => openForm(null, state.screen.name === 'calendar' ? state.calDay : ''),
+  }, '+');
+}
+
+// ---------------------------------------------------------------- shared pieces
+
+function serviceTag(service) {
+  const known = SERVICES.includes(service) ? service.toLowerCase().replace(/\s/g, '-') : 'other';
+  return h('span', { class: `tag svc-${known}` }, service);
+}
+
+function badge(b) {
+  const status = moneyStatus(b);
+  return status ? h('span', { class: 'badge ' + status.cls }, status.text) : null;
+}
+
+function guestsLabel(b) {
+  const parts = [];
+  if (b.adults) parts.push(count(b.adults, 'adult'));
+  if (b.kids) parts.push(count(b.kids, 'kid'));
+  if (b.guestsText) parts.push(/^\d+$/.test(b.guestsText) ? count(Number(b.guestsText), 'guest') : b.guestsText);
+  return parts.join(' · ');
+}
+
+function card(b) {
+  return h('button', {
+    type: 'button',
+    class: 'card' + (isPast(b) ? ' past' : ''),
+    onclick: () => go({ name: 'detail', id: b.id, from: state.screen.name }),
+  },
+  h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, rangeLabel(b)), serviceTag(b.service)),
+  h('span', { class: 'card-name' }, b.clientName || '(no name)'),
+  h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), badge(b)));
+}
+
+// ---------------------------------------------------------------- list screen
+
+function matchesFilters(b) {
+  const f = state.filters;
+  if (f.moneyDue && !dueOf(b)) return false;
+  if (f.service && b.service !== f.service) return false;
+  if (f.paidTo && b.paidTo !== f.paidTo) return false;
+  const q = f.search.trim().toLowerCase();
+  if (!q) return true;
+  const digits = q.replace(/\D/g, '');
+  if (digits.length >= 3 && /^[\d\s+]+$/.test(q) && telNumber(b.phone).includes(digits)) return true;
+  return [b.clientName, b.phone, b.notes, b.service].join('\n').toLowerCase().includes(q);
+}
+
+function monthTotals(list) {
+  const sum = (get) => list.reduce((total, b) => total + (get(b) || 0), 0);
+  const cell = (label, n) => h('span', null, h('small', null, label), h('b', null, shortMoney(n)));
+  return h('div', { class: 'totals' },
+    cell('Price', sum((b) => b.price)),
+    cell('Advance', sum((b) => b.advance)),
+    cell('Remaining', sum(dueOf)));
+}
+
+/** Cards grouped by month. `all` = the bookings the month totals are made of. */
+function monthGroups(list, all = list) {
+  const months = unique(list.map((b) => b.startDate.slice(0, 7)));
+  return months.map((month) => h('section', { class: 'month' },
+    h('h2', null, monthName(month)),
+    monthTotals(all.filter((b) => b.startDate.startsWith(month))),
+    list.filter((b) => b.startDate.startsWith(month)).map(card)));
+}
+
+function listResults() {
+  const f = state.filters;
+  if (!state.bookings.length) {
+    return h('div', { class: 'empty' },
+      h('p', null, 'No bookings yet.'),
+      h('p', null, 'Tap + to add one.'),
+      button('Import backup', pickBackupFile, 'secondary'));
+  }
+  const all = state.bookings.filter(matchesFilters).sort(byDate);
+  const coming = all.filter((b) => !isPast(b));
+  const past = all.filter(isPast).reverse();
+  const both = f.moneyDue || f.search.trim() !== '';
+  // A month total covers the whole month, except in "Money due": there it covers its section (old debts apart).
+  const section = (title, list) => (list.length
+    ? [title ? h('h3', { class: 'part' }, title) : null, monthGroups(list, f.moneyDue ? list : all)] : null);
+  let parts;
+  if (f.moneyDue) parts = [section('Past – not paid yet', past), section(past.length ? 'Coming up' : '', coming)];
+  else if (both) parts = [section('', coming), section('Past', past)];
+  else parts = [section('', f.past ? past : coming)];
+  if (parts.flat(Infinity).some(Boolean)) return parts;
+  let text = 'Nothing found.';
+  if (!both && !f.service && !f.paidTo) text = f.past ? 'No past bookings.' : 'No upcoming bookings.';
+  else if (f.moneyDue) text = 'No money due.';
+  else if (!both) text = f.past ? 'Nothing in the past.' : 'Nothing coming up. Look in Past.';
+  return h('div', { class: 'empty' }, h('p', null, text));
+}
+
+function banners() {
+  return [
+    state.safeMode ? h('div', { class: 'banner warn' },
+      'There is a problem opening your bookings. Close the app completely and open it again.') : null,
+    backupIsOld() ? h('div', { class: 'banner' },
+      h('span', null, state.meta.lastBackup ? 'No backup for over 30 days.' : 'No backup yet.'),
+      button('Backup now', exportBackup, 'small')) : null,
+  ];
+}
+
+function filterSelect(label, key, options) {
+  return h('select', {
+    class: 'filter' + (state.filters[key] ? ' active' : ''),
+    'aria-label': label,
+    value: state.filters[key],
+    onchange: (e) => { state.filters[key] = e.target.value; render(); },
+  },
+  h('option', { value: '' }, label + ': all'),
+  options.map((o) => h('option', { value: o }, o)));
+}
+
+function listScreen() {
+  const f = state.filters;
+  const results = h('div', { id: 'results' });
+  const segment = h('div', { class: 'segment' });
+  const update = () => {
+    fill(results, listResults());
+    segment.hidden = f.moneyDue || f.search.trim() !== '' || !state.bookings.length;
+  };
+  const pastCount = state.bookings.filter(isPast).length;
+  append(segment, [
+    button('Upcoming', () => { f.past = false; render(); }, f.past ? '' : 'active'),
+    button(`Past (${pastCount})`, () => { f.past = true; render(); }, f.past ? 'active' : ''),
+  ]);
+  const search = h('input', {
+    type: 'search',
+    class: 'search',
+    placeholder: 'Search name, phone, notes',
+    'aria-label': 'Search',
+    autocomplete: 'off',
+    value: f.search,
+    oninput: (e) => { f.search = e.target.value; update(); },
+  });
+  const allOn = !f.moneyDue && !f.service && !f.paidTo;
+  const filters = h('div', { class: 'filters' },
+    button('All', () => { Object.assign(f, { moneyDue: false, service: '', paidTo: '', search: '' }); render(); },
+      'filter' + (allOn ? ' active' : '')),
+    button('Money due', () => { f.moneyDue = !f.moneyDue; render(); }, 'filter' + (f.moneyDue ? ' active' : '')),
+    filterSelect('Service', 'service', serviceOptions()),
+    filterSelect('Paid to', 'paidTo', nameOptions()));
+  update();
+  return [header("Shubby's Villa"), h('main', null, banners(), search, filters, segment, results)];
+}
+
+// ---------------------------------------------------------------- calendar screen
+
+function bookingsOn(day) {
+  return state.bookings.filter((b) => b.startDate <= day && day <= endOf(b)).sort(byDate);
+}
+
+function calendarCell(day) {
+  const list = bookingsOn(day);
+  const cls = ['day', list.length ? 'booked' : '', day === state.today ? 'today' : '',
+    day === state.calDay ? 'selected' : ''].filter(Boolean).join(' ');
+  return h('button', {
+    type: 'button',
+    class: cls,
+    'data-day': day,
+    'aria-label': `${dayLabel(day, true)}, ${list.length ? count(list.length, 'booking') : 'free'}`,
+    onclick: () => { state.calDay = day; render(); },
+  },
+  h('span', null, String(Number(day.slice(8)))),
+  h('span', { class: 'dots' }, list.slice(0, 3).map(() => h('i'))));
+}
+
+function showMonth(month) {
+  state.calMonth = month;
+  state.calDay = month === state.today.slice(0, 7) ? state.today : month + '-01';
+  render();
+}
+
+function calendarScreen() {
+  const month = state.calMonth;
+  const first = month + '-01';
+  const blanks = (toUTC(first).getUTCDay() + 6) % 7;              // the week starts on Monday
+  const length = Number(addDays(addMonths(month, 1) + '-01', -1).slice(8));
+  const cells = [];
+  for (let i = 0; i < blanks; i++) cells.push(h('span'));
+  for (let i = 0; i < length; i++) cells.push(calendarCell(addDays(first, i)));
+  const list = bookingsOn(state.calDay);
+  return [header('Calendar'), h('main', null,
+    h('div', { class: 'cal-head' },
+      button('‹', () => showMonth(addMonths(month, -1)), 'round', { 'aria-label': 'Previous month' }),
+      h('h2', null, monthName(month)),
+      button('›', () => showMonth(addMonths(month, 1)), 'round', { 'aria-label': 'Next month' })),
+    h('div', { class: 'cal-grid' },
+      ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', { class: 'weekday' }, d)),
+      cells),
+    month === state.today.slice(0, 7) ? null : button('Go to today', () => showMonth(state.today.slice(0, 7)), 'quiet'),
+    h('h3', { class: 'part' }, dayLabel(state.calDay, true)),
+    list.length ? list.map(card) : h('div', { class: 'empty' },
+      h('p', null, 'Free day.'),
+      button('Add booking on this day', () => openForm(null, state.calDay), 'secondary')))];
+}
+
+// ---------------------------------------------------------------- detail screen
+
+function row(label, value) {
+  return value ? h('div', { class: 'row' }, h('dt', null, label), h('dd', null, value)) : null;
+}
+
+async function markPaid(b) {
+  const ok = await ask('Mark fully paid?', `${b.clientName}: the whole price, ${fullMoney(b.price)}, is paid.`,
+    [{ label: 'Yes, fully paid', value: true, cls: 'primary' }]);
+  if (!ok) return;
+  try {
+    await saveBooking({ ...b, advance: b.price, updatedAt: new Date().toISOString() });
+    render();
+    toast('Marked as paid');
+  } catch (e) {
+    await tell('Not saved', 'Could not save. Try again.');
+  }
+}
+
+async function confirmDelete(b, back) {
+  const ok = await ask('Delete this booking?', `${b.clientName}, ${rangeLabel(b, true)}. This cannot be undone.`,
+    [{ label: 'Delete', value: true, cls: 'danger' }]);
+  if (!ok) return;
+  try {
+    await deleteBooking(b.id);
+    go({ name: back });
+    toast('Deleted');
+  } catch (e) {
+    await tell('Not deleted', 'Could not delete. Try again.');
+  }
+}
+
+function contactButtons(b) {
+  if (!telNumber(b.phone)) return null;
+  return h('div', { class: 'pair' },
+    h('a', { class: 'btn primary', href: 'tel:' + telNumber(b.phone) }, 'Call'),
+    h('a', {
+      class: 'btn whatsapp', href: 'https://wa.me/' + whatsappNumber(b.phone), target: '_blank', rel: 'noopener noreferrer',
+    }, 'WhatsApp'));
+}
+
+function detailScreen() {
+  const b = findBooking(state.screen.id);
+  const back = state.screen.from || 'list';
+  if (!b) return [header('Booking', () => go({ name: back }))];
+  const priced = b.price !== null;
+  const advance = b.advance === null ? (priced ? 'Not recorded' : '') : fullMoney(b.advance);
+  const days = dayCount(b);
+  return [header('Booking', () => go({ name: back })), h('main', { class: 'detail' },
+    h('h2', { class: 'name' }, b.clientName || '(no name)'),
+    h('div', { class: 'tags' }, serviceTag(b.service), badge(b)),
+    h('p', { class: 'when' }, rangeLabel(b, true), days > 1 ? ` (${days} days)` : ''),
+    contactButtons(b),
+    h('dl', null,
+      row('Price', priced ? fullMoney(b.price) : ''),
+      row('Advance', advance),
+      row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
+      row('Paid to', b.paidTo),
+      row('Guests', guestsLabel(b)),
+      row('Phone', b.phone),
+      row('Notes', b.notes)),
+    dueOf(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
+    button('Edit', () => openForm(b), 'secondary'),
+    button('Delete', () => confirmDelete(b, back), 'danger-outline'))];
+}
+
+// ---------------------------------------------------------------- add / edit form
+
+const str = (v) => (v === null || v === undefined ? '' : String(v));
+
+function openForm(booking, day) {
+  const b = booking || {};
+  const values = {
+    startDate: b.startDate || day || '',
+    endDate: str(b.endDate),
+    service: str(b.service),
+    newService: '',
+    clientName: str(b.clientName),
+    phone: str(b.phone),
+    price: str(b.price),
+    advance: str(b.advance),
+    paidTo: str(b.paidTo),
+    newName: '',
+    adults: b.adults || 0,
+    kids: b.kids || 0,
+    guestsText: str(b.guestsText),
+    notes: str(b.notes),
+  };
+  state.draft = { id: b.id || null, values, original: JSON.stringify(values), back: state.screen };
+  go({ name: 'form' });
+}
+
+async function closeForm() {
+  const { values, original, back } = state.draft;
+  if (JSON.stringify(values) !== original) {
+    const leave = await ask('Leave without saving?', 'Your changes will be lost.',
+      [{ label: 'Leave', value: true, cls: 'danger' }]);
+    if (!leave) return;
+  }
+  state.draft = null;
+  go(back);
+}
+
+function field(label, control, extra) {
+  return h('div', { class: 'field' }, h('label', { for: control.id }, label), control, extra);
+}
+
+function textInput(key, attrs, onchange) {
+  return h('input', {
+    id: 'f-' + key,
+    autocomplete: 'off',
+    value: state.draft.values[key],
+    oninput: (e) => { state.draft.values[key] = e.target.value; if (onchange) onchange(); },
+    ...attrs,
+  });
+}
+
+/** Dropdown with "add new": choosing it shows a text box. */
+function choice(key, newKey, label, options, empty, newLabel) {
+  const values = state.draft.values;
+  const input = textInput(newKey, { type: 'text', placeholder: newLabel, 'aria-label': newLabel, autocapitalize: 'words' });
+  input.hidden = values[key] !== NEW_OPTION;
+  const select = h('select', {
+    id: 'f-' + key,
+    value: values[key],
+    onchange: (e) => {
+      values[key] = e.target.value;
+      input.hidden = values[key] !== NEW_OPTION;
+      if (!input.hidden) input.focus();
+    },
+  },
+  h('option', { value: '' }, empty),
+  unique([...options, values[key] === NEW_OPTION ? '' : values[key]]).map((o) => h('option', { value: o }, o)),
+  h('option', { value: NEW_OPTION }, newLabel));
+  return field(label, select, input);
+}
+
+function moneyField(key, label, update) {
+  const hint = h('div', { class: 'hint' });
+  const input = textInput(key, { type: 'text', inputmode: 'numeric', placeholder: CURRENCY }, () => { show(); update(); });
+  function show() {
+    const n = parseMoney(state.draft.values[key]);
+    if (n === null) return fill(hint);
+    if (Number.isNaN(n)) return fill(hint, 'Numbers only, for example 180000');
+    fill(hint, `${fullMoney(n)}`);
+    if (n > 0 && n < 1000) {            // she writes "180K" on paper: offer the thousands
+      append(hint, [button(`Use ${group(n * 1000)}`, () => {
+        input.value = state.draft.values[key] = String(n * 1000);
+        show();
+        update();
+      }, 'small')]);
+    }
+    return undefined;
+  }
+  show();
+  return field(label, input, hint);
+}
+
+function stepper(key, label) {
+  const values = state.draft.values;
+  const out = h('output', { id: 'f-' + key }, String(values[key]));
+  const change = (n) => { values[key] = Math.max(0, values[key] + n); out.textContent = values[key]; };
+  return h('div', { class: 'stepper' },
+    h('span', null, label),
+    button('−', () => change(-1), 'round', { 'aria-label': 'Fewer ' + label.toLowerCase() }),
+    out,
+    button('+', () => change(1), 'round', { 'aria-label': 'More ' + label.toLowerCase() }));
+}
+
+function draftRange() {
+  const { startDate, endDate } = state.draft.values;
+  if (!isDate(startDate)) return null;
+  return { startDate, endDate: isDate(endDate) && endDate > startDate ? endDate : null };
+}
+
+function overlapWarning() {
+  const range = draftRange();
+  if (!range) return null;
+  const clashes = state.bookings.filter((b) => b.id !== state.draft.id && overlaps(b, range)).sort(byDate);
+  if (!clashes.length) return null;
+  return h('div', { class: 'banner warn column' },
+    h('b', null, 'Already booked on these dates:'),
+    clashes.map((b) => h('span', null, `${rangeLabel(b)} · ${b.service} · ${b.clientName}`)),
+    h('span', null, 'You can still save.'));
+}
+
+/** Returns {booking} or {errors: [[fieldKey, message]]}. */
+function readDraft() {
+  const v = state.draft.values;
+  const errors = [];
+  const service = cleanText(v.service === NEW_OPTION ? v.newService : v.service);
+  const paidTo = cleanText(v.paidTo === NEW_OPTION ? v.newName : v.paidTo);
+  const price = parseMoney(v.price);
+  const advance = parseMoney(v.advance);
+  if (!isDate(v.startDate)) errors.push(['startDate', 'Choose the start date.']);
+  else if (v.endDate && v.endDate < v.startDate) errors.push(['endDate', 'The end date is before the start date.']);
+  if (!service) errors.push([v.service === NEW_OPTION ? 'newService' : 'service', 'Choose the service.']);
+  if (!cleanText(v.clientName)) errors.push(['clientName', "Write the client's name."]);
+  if (Number.isNaN(price)) errors.push(['price', 'Write the price in numbers.']);
+  if (Number.isNaN(advance)) errors.push(['advance', 'Write the advance in numbers.']);
+  if (errors.length) return { errors };
+  const old = findBooking(state.draft.id);
+  const noSteps = !v.adults && !v.kids;
+  const now = new Date().toISOString();
+  return {
+    booking: normalizeBooking({
+      ...old,
+      id: state.draft.id || newId(),
+      startDate: v.startDate,
+      endDate: v.endDate || null,
+      service: matchOption(serviceOptions(), service),
+      clientName: v.clientName,
+      phone: v.phone,
+      price,
+      advance,
+      paidTo: matchOption(nameOptions(), paidTo),
+      adults: noSteps ? null : v.adults,
+      kids: noSteps ? null : v.kids,
+      guestsText: v.guestsText,
+      notes: v.notes,
+      createdAt: old ? old.createdAt : now,
+      updatedAt: now,
+    }),
+  };
+}
+
+/** "peace" typed as new name -> the existing "Peace". */
+const matchOption = (options, text) => options.find((o) => o.toLowerCase() === text.toLowerCase()) || text;
+
+async function rememberOptions(b) {
+  if (b.service !== 'Other' && !SERVICES.includes(b.service)) {
+    await setMeta('customServices', unique([...state.meta.customServices, b.service]));
+  }
+  if (b.paidTo && !PAID_TO.includes(b.paidTo)) {
+    await setMeta('customNames', unique([...state.meta.customNames, b.paidTo]));
+  }
+}
+
+/** An error message goes away as soon as she changes that field (dates are checked together). */
+function clearErrors(e) {
+  const scope = e.target.type === 'date' ? '#f-startDate, #f-endDate' : '#' + (e.target.id || 'none');
+  document.querySelectorAll(scope).forEach((el) => el.closest('.field')?.querySelector('.error')?.remove());
+  if (e.target.id?.startsWith('f-new')) e.target.closest('.field').querySelector('.error')?.remove();
+}
+
+function showErrors(errors) {
+  document.querySelectorAll('.error').forEach((el) => el.remove());
+  for (const [key, message] of errors) {
+    document.getElementById('f-' + key).closest('.field').append(h('div', { class: 'error' }, message));
+  }
+  const first = document.getElementById('f-' + errors[0][0]).closest('.field');
+  first.scrollIntoView({ block: 'center' });
+  toast(errors[0][1]);
+}
+
+let saving = false;
+async function submitForm() {
+  if (saving) return;                   // a double tap must not add two bookings
+  const { booking, errors } = readDraft();
+  if (errors) return showErrors(errors);
+  saving = true;
+  try {
+    await saveBooking(booking);
+    await rememberOptions(booking);
+    const back = state.draft.back;
+    state.draft = null;
+    state.calDay = booking.startDate;
+    state.calMonth = booking.startDate.slice(0, 7);
+    go({ name: 'detail', id: booking.id, from: back.name === 'detail' ? back.from : back.name });
+    toast('Saved');
+  } catch (e) {
+    console.error(e);
+    await tell('Not saved', 'Could not save. Try again.');
+  } finally {
+    saving = false;
+  }
+  return undefined;
+}
+
+function formScreen() {
+  const v = state.draft.values;
+  const warning = h('div', { id: 'overlap' });
+  const remaining = h('div', { class: 'remaining', id: 'remaining' });
+  const checkDates = () => fill(warning, overlapWarning());
+  const checkMoney = () => {
+    const price = parseMoney(v.price);
+    const advance = parseMoney(v.advance) || 0;
+    if (!(price >= 0) || price === null || Number.isNaN(advance)) return fill(remaining);
+    if (advance > price) return fill(remaining, 'The advance is more than the price.');
+    return fill(remaining, 'Remaining: ', h('b', null, fullMoney(price - advance)));
+  };
+  const end = textInput('endDate', { type: 'date', min: v.startDate || null }, () => { clear.hidden = !v.endDate; checkDates(); });
+  const clear = button('Remove end date', () => { end.value = v.endDate = ''; clear.hidden = true; checkDates(); }, 'small');
+  clear.hidden = !v.endDate;
+  const start = textInput('startDate', { type: 'date' }, () => { end.min = v.startDate; checkDates(); });
+  checkDates();
+  checkMoney();
+  return [header(state.draft.id ? 'Edit booking' : 'New booking', closeForm),
+  h('main', { class: 'form', oninput: clearErrors, onchange: clearErrors },
+    field('Start date', start),
+    field('End date (only for more days)', end, clear),
+    warning,
+    choice('service', 'newService', 'Service', serviceOptions(), 'Choose…', 'Other (write it)'),
+    field('Client name', textInput('clientName', { type: 'text', autocapitalize: 'words' })),
+    field('Phone', textInput('phone', { type: 'tel', inputmode: 'tel' })),
+    moneyField('price', 'Price', checkMoney),
+    moneyField('advance', 'Advance paid', checkMoney),
+    remaining,
+    choice('paidTo', 'newName', 'Paid to', nameOptions(), '—', 'New name (write it)'),
+    h('div', { class: 'field' }, h('span', { class: 'label' }, 'Guests'),
+      stepper('adults', 'Adults'),
+      stepper('kids', 'Kids')),
+    field('Or total guests', textInput('guestsText', { type: 'text' })),
+    field('Notes', h('textarea', {
+      id: 'f-notes', rows: '4', value: v.notes, oninput: (e) => { v.notes = e.target.value; },
+    }))),
+  h('div', { class: 'savebar' },
+    button('Cancel', closeForm, 'quiet'),
+    button('Save', submitForm, 'primary'))];
+}
+
+// ---------------------------------------------------------------- backup screen
+
+function backupScreen() {
+  const last = state.meta.lastBackup;
+  const lastDay = last ? new Date(last) : null;
+  const lastText = lastDay
+    ? dayLabel(`${lastDay.getFullYear()}-${pad(lastDay.getMonth() + 1)}-${pad(lastDay.getDate())}`, true) : 'never';
+  return [header('Backup'), h('main', { class: 'backup' },
+    h('p', null, 'Your bookings are only on this phone. Make a backup often and keep it safe, for example send it by WhatsApp.'),
+    h('p', { class: 'muted' }, `${count(state.bookings.length, 'booking')} · Last backup: ${lastText}`),
+    button('Export backup', exportBackup, 'primary'),
+    button('Import backup', pickBackupFile, 'secondary'),
+    button('Export to Excel (CSV)', exportCSV, 'secondary'),
+    h('p', { class: 'version' }, state.version ? 'Version ' + state.version : ''))];
+}
+
+// ---------------------------------------------------------------- start-up
+
+/** Activates a version downloaded last time. false = it did not happen, so keep running as it is. */
+function takeOver(sw, worker) {
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      clearTimeout(timer);
+      sw.removeEventListener('controllerchange', changed);
+      resolve(ok);
+    };
+    const changed = () => done(true);
+    const timer = setTimeout(() => done(false), 3000);
+    sw.addEventListener('controllerchange', changed);
+    worker.postMessage({ type: 'activate' });
+  });
+}
+
+/** Offline support and updates. Returns true if the page is about to reload with a new version. */
+async function startServiceWorker() {
+  if (!('serviceWorker' in navigator)) return false;
+  const sw = navigator.serviceWorker;
+  try {
+    const old = await sw.getRegistration();
+    if (old && old.waiting && sw.controller && await takeOver(sw, old.waiting)) {
+      location.reload();
+      return true;
+    }
+    sw.register('sw.js', { updateViaCache: 'none' }).catch((e) => console.warn('No offline mode', e));
+    sw.ready.then((reg) => showVersion(reg.active));
+  } catch (e) {
+    console.warn('No offline mode', e);
+  }
+  return false;
+}
+
+/** The version number lives only in sw.js: ask the worker for it. */
+function showVersion(worker) {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = async (e) => {
+    state.version = e.data;
+    if (state.meta.appVersion && state.meta.appVersion !== e.data) toast('Updated');
+    await setMeta('appVersion', e.data);
+    if (state.screen.name === 'backup') render();
+  };
+  worker.postMessage({ type: 'version' }, [channel.port2]);
+}
+
+/** The app stays open for days: refresh "today" and look for updates when she comes back. */
+function onResume() {
+  if (document.visibilityState !== 'visible') return;
+  navigator.serviceWorker?.getRegistration().then((reg) => reg?.update()).catch(() => {});
+  if (state.today === todayStr()) return;
+  state.today = todayStr();
+  if (state.screen.name !== 'form') render();
+}
+
+async function start() {
+  const store = await openStore();
+  db = store.db;
+  state.safeMode = store.safeMode;
+  await loadData();
+  if (await startServiceWorker()) return;
+  render();
+  navigator.storage?.persist?.().catch(() => {});
+  document.addEventListener('visibilitychange', onResume);
+}
+
+start().catch((e) => {
+  console.error(e);
+  fill(document.getElementById('app'), h('p', { class: 'empty' },
+    'The app could not start. Close it completely and open it again. Do not delete the app.'));
+});
