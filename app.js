@@ -1,6 +1,6 @@
 'use strict';
 
-/* Shubby's Villa - offline booking app. Spec: docs/APP_SPEC.md, data: docs/DATA.md.
+/* Shubby's Villa - offline booking app. Spec: docs/APP_SPEC.md, data: docs/DATA.md. PDF: pdf.js.
  * Sections: constants, helpers, dates, money, data model, storage, state, backup,
  * screens (list, calendar, detail, form, backup), start-up. */
 
@@ -453,8 +453,8 @@ function csvText() {
 }
 
 /** iOS share sheet when possible, normal download otherwise. false = she closed the sheet. */
-async function shareFile(name, text, type) {
-  const file = new File([text], name, { type });
+async function shareFile(name, content, type) {
+  const file = new File([content], name, { type });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
@@ -482,6 +482,19 @@ async function exportBackup() {
 
 async function exportCSV() {
   await shareFile(`shubbys-villa-${todayStr()}.csv`, csvText(), 'text/csv');
+}
+
+/** The current and coming bookings (never past ones) as a PDF, to send to someone. Filters do not apply. */
+async function sharePDF() {
+  const list = state.bookings.filter((b) => !isPast(b)).sort(byDate);
+  if (!list.length) return tell('Nothing to share', 'There are no current or coming bookings.');
+  try {
+    await shareFile(`shubbys-villa-bookings-${todayStr()}.pdf`, bookingsPdf(list), 'application/pdf');
+  } catch (e) {
+    console.error(e);
+    await tell('Not made', 'The PDF could not be made. Try again.');
+  }
+  return undefined;
 }
 
 function readBackup(text) {
@@ -590,10 +603,11 @@ function render() {
   document.body.classList.toggle('with-tabs', main);
 }
 
-function header(title, back) {
+function header(title, back, action) {
   return h('header', { class: 'top' },
     back ? button('‹ Back', back, 'back') : null,
-    h('h1', null, title));
+    h('h1', null, title),
+    action);
 }
 
 function tabBar() {
@@ -754,7 +768,8 @@ function listScreen() {
     filterSelect('Service', 'service', serviceOptions()),
     filterSelect('Paid to', 'paidTo', nameOptions()));
   update();
-  return [header("Shubby's Villa"), h('main', null, banners(), search, filters, segment, results)];
+  const pdf = state.bookings.length ? button('Share PDF', sharePDF, 'top-action') : null;
+  return [header("Shubby's Villa", null, pdf), h('main', null, banners(), search, filters, segment, results)];
 }
 
 // ---------------------------------------------------------------- calendar screen
