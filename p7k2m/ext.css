@@ -1,3 +1,13 @@
 .card.expense { border-left: 6px solid var(--c-due); }
-.hrow.link { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; color: inherit; }
 .exp-mark { position: absolute; top: 3px; right: 3px; width: 0; height: 0; border-top: 11px solid var(--c-due); border-left: 11px solid transparent; }
+:root { --c-cat0: #7b4fa3; --c-cat1: #d9a21b; --c-cat2: #2a9d9d; }
+@media (prefers-color-scheme: dark) { :root { --c-cat0: #b794e0; --c-cat1: #f0c04a; --c-cat2: #5fd0cf; } }
+.bar-cat0 { fill: var(--c-cat0); }
+.bar-cat1 { fill: var(--c-cat1); }
+.bar-cat2 { fill: var(--c-cat2); }
+.legend i.key-box.bar-cat0 { background: var(--c-cat0); }
+.legend i.key-box.bar-cat1 { background: var(--c-cat1); }
+.legend i.key-box.bar-cat2 { background: var(--c-cat2); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+.chips .btn { width: auto; min-height: 46px; margin: 0; padding: 6px 16px; font-size: 16px; }
+.chips .filter.active { background: var(--soft); border-color: var(--accent); color: var(--accent); }

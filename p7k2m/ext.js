@@ -12,10 +12,12 @@
   const MIGRATIONS = {};                                 // { 1: (expense) => expenseInVersion2 }
   const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', 'Other'];
   const BACKUP_DAYS = 30;
-  const MAX_BOOKINGS_LISTED = 15;                        // "Bookings with expenses" card
+  const MAX_KINDS = 3;                                   // kinds of expense drawn together in Charts
+  const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
 
   const store = { expenses: [], meta: { customCategories: [], lastBackup: null }, db: null, broken: false };
   let draft = null;                                      // the expense being typed
+  let kindsPicked = null;                                // kinds chosen in Charts (null = the default)
 
   // ---------------------------------------------------------------- data
 
@@ -323,61 +325,60 @@
   }
 
   /** Cards of the Charts tab. `months` = the months of the view, `stats` = the villa's numbers for them. */
-  function charts({ months, stats, chosen, span }) {
+  function charts({ stats, chosen, span }) {
     const rows = stats.rows.map((r) => ({ ...r, spent: sum(store.expenses.filter((e) => e.date.startsWith(r.month))) }));
     const shown = chosen ? rows.filter((r) => r.month === chosen.month) : rows;
-    const spent = sum(store.expenses.filter((e) => shown.some((r) => e.date.startsWith(r.month))));
-    const received = shown.reduce((n, r) => n + r.received, 0);
     const inView = store.expenses.filter((e) => shown.some((r) => e.date.startsWith(r.month)));
+    const spent = sum(inView);
+    const received = shown.reduce((n, r) => n + r.received, 0);
     const legend = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
 
-    const spentChart = barChart({
-      rows, max: niceMax(Math.max(0, ...rows.map((r) => r.spent)), 100000), fmt: chartMoney,
-      parts: (r) => [[r.spent, 'bar-due']],
-      label: (r) => `${monthName(r.month)}: spent ${fullMoney(r.spent)}`, caption: 'Expenses per month',
-    });
     const profitChart = barChart({
       rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.spent, r.received))), 100000), fmt: chartMoney, grouped: true,
       parts: (r) => [[r.received, 'bar-paid'], [r.spent, 'bar-due']],
       label: (r) => `${monthName(r.month)}: received ${fullMoney(r.received)}, spent ${fullMoney(r.spent)}`, caption: 'Received and spent per month',
     });
 
-    const byCategory = categoryOptions().map((name) => ({ name, mine: inView.filter((e) => e.category === name) }))
-      .map((c) => ({ ...c, total: sum(c.mine) })).filter((c) => c.total > 0).sort((a, b) => b.total - a.total);
-    const topCategory = Math.max(0, ...byCategory.map((c) => c.total));
-
-    // Bookings with expenses: what each one cost and what was left of the money received.
-    const perBooking = unique(inView.map((e) => e.bookingId)).map((id) => ({ b: findBooking(id), mine: inView.filter((e) => e.bookingId === id) }))
-      .filter((x) => x.b).map((x) => ({ ...x, spent: sum(x.mine), profit: receivedOf(x.b) - sum(x.mine) }))
-      .sort((a, b) => b.spent - a.spent).slice(0, MAX_BOOKINGS_LISTED);
-    const topBooking = Math.max(0, ...perBooking.map((x) => x.spent));
-    const general = sum(inView.filter((e) => !e.bookingId));
+    // Expenses by category: one bar per month, a colour for each kind chosen (up to 3; Peace to start with).
+    const kinds = categoryOptions().map((name) => ({ name, total: sum(store.expenses.filter((e) => e.category === name)) }))
+      .filter((c) => c.total > 0).sort((a, b) => b.total - a.total).map((c) => c.name);
+    let picked = (kindsPicked || [DEFAULT_KIND]).filter((k) => kinds.includes(k));
+    if (!picked.length && kinds.length) picked = [kinds[0]];
+    const colours = ['bar-cat0', 'bar-cat1', 'bar-cat2'];
+    const toggle = (name) => {
+      if (!picked.includes(name) && picked.length >= MAX_KINDS) { toast(`Up to ${MAX_KINDS} kinds at a time. Tap one to remove it first.`); return; }
+      const now = picked.includes(name) ? picked.filter((k) => k !== name) : [...picked, name];
+      if (!now.length) { toast('Keep at least one kind.'); return; }
+      kindsPicked = now;
+      redrawKeepingPlace();
+    };
+    const kindIn = (month, kind) => sum(store.expenses.filter((e) => e.category === kind && e.date.startsWith(month)));
+    const kindRows = rows.map((r) => ({ ...r, kinds: picked.map((k) => kindIn(r.month, k)) }));
+    const kindChart = barChart({
+      rows: kindRows, max: niceMax(Math.max(0, ...kindRows.map((r) => r.kinds.reduce((n, v) => n + v, 0))), 100000), fmt: chartMoney,
+      parts: (r) => r.kinds.map((v, i) => [v, colours[i]]),
+      label: (r) => `${monthName(r.month)}: ${picked.map((k, i) => `${k} ${fullMoney(r.kinds[i])}`).join(', ')}`,
+      caption: 'Expenses per month by kind',
+    });
+    const kindTotals = picked.map((k) => sum(inView.filter((e) => e.category === k)));
 
     return [
-      chartCard('Expenses', 'Only you see this. TZS per month.',
-        spentChart,
-        h('p', { class: 'part' }, span),
-        h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Entries', String(inView.length)),
-          tile('General', chartMoney(general)))),
-      chartCard('Profit', 'Money received minus expenses.',
+      chartCard('Profit', 'Money received minus expenses. Only you see this.',
         profitChart,
         h('div', { class: 'legend' }, legend('bar-paid', 'Received'), legend('bar-due', 'Spent')),
         h('p', { class: 'part' }, span),
         h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
           tile('Profit', chartMoney(received - spent)))),
-      chartCard('Expenses by category', span + '.',
-        byCategory.length ? byCategory.map((c) => h('div', { class: 'hrow' },
-          h('div', { class: 'hrow-top' }, h('span', { class: 'hrow-name' }, c.name), h('b', null, chartMoney(c.total))),
-          hBar(topCategory ? c.total / topCategory : 0),
-          h('small', null, `${c.mine.length} ${c.mine.length === 1 ? 'entry' : 'entries'} · ${Math.round(c.total / spent * 100)}%`)))
-          : h('p', { class: 'chart-note' }, 'No expenses in this period.')),
-      chartCard('Bookings with expenses', `${span}. Profit = money received minus the expenses of that booking.`,
-        perBooking.length ? perBooking.map((x) => h('button', { type: 'button', class: 'hrow link',
-          onclick: () => go({ name: 'detail', id: x.b.id, from: 'charts' }) },
-        h('div', { class: 'hrow-top' }, h('span', { class: 'hrow-name' }, bookingLabel(x.b)), h('b', null, chartMoney(x.profit))),
-        hBar(topBooking ? x.spent / topBooking : 0),
-        h('small', null, `Spent ${chartMoney(x.spent)} · Received ${chartMoney(receivedOf(x.b))}`)))
-          : h('p', { class: 'chart-note' }, 'No expense is tied to a booking in this period.')),
+      chartCard('Expenses by category', `Choose up to ${MAX_KINDS} kinds to see together.`,
+        kinds.length ? [
+          h('div', { class: 'chips' }, kinds.map((name) => button(name, () => toggle(name),
+            'filter' + (picked.includes(name) ? ' active' : ''), { 'aria-pressed': String(picked.includes(name)) }))),
+          kindChart,
+          h('div', { class: 'legend' }, picked.map((k, i) => legend(colours[i], k))),
+          h('p', { class: 'part' }, span),
+          h('div', { class: 'totals' }, picked.map((k, i) => tile(k, chartMoney(kindTotals[i])))),
+          picked.length > 1 ? h('p', { class: 'chart-note' }, `Together: ${chartMoney(kindTotals.reduce((n, v) => n + v, 0))}`) : null]
+          : h('p', { class: 'chart-note' }, 'No expenses yet.')),
     ];
   }
 
