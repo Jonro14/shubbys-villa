@@ -390,6 +390,8 @@ const state = {
   calMonth: todayStr().slice(0, 7),
   calDay: todayStr(),
   chartStart: '',                       // first month of the charts ('' = the default for the view)
+  svcWhole: false,                      // Services: false = one month (svcMonth), true = the whole chart view
+  svcMonth: '',                         // Services month ('' = this month)
   chartSpan: 6,                         // months in the view: 6, or 12 = the calendar year
   chartMonth: null,                     // chosen month ('' = none, null = not chosen yet: this month)
   draft: null,
@@ -966,12 +968,13 @@ const chartFirst = () => state.chartStart
 function chartStats(months) {
   const [first, last] = [months[0], months[months.length - 1]];
   const nowMonth = state.today.slice(0, 7);
-  const rows = months.map((month) => ({ month, price: 0, received: 0, nights: new Set(), bookings: 0,
+  const rows = months.map((month) => ({ month, price: 0, received: 0, nights: new Set(), days: new Set(), bookings: 0,
     length: monthLength(month), coming: month > nowMonth }));
   const byMonth = new Map(rows.map((r) => [r.month, r]));
   const services = new Map();
   const people = new Map();
   const extras = new Map();
+  const stays = [];                       // sleep-overs with a price: the average and the longest
   for (const b of state.bookings) {
     const shares = monthShares(b, first, last);
     if (!shares.length) continue;
@@ -984,18 +987,21 @@ function chartStats(months) {
       row.received += paid * s.days / dayCount(b);
       row.bookings++;
       if (isStay(b)) for (let day = s.from; day <= s.to; day = addDays(day, 1)) row.nights.add(day);
+      else row.days.add(b.startDate);
     }
-    const svc = services.get(b.service) || { service: b.service, bookings: 0, nights: 0, price: 0 };
+    if (isStay(b) && price > 0) stays.push(b);
+    const svc = services.get(b.service) || { service: b.service, bookings: 0, nights: 0, days: 0, price: 0 };
     svc.bookings++;
     svc.price += price * part;
     if (isStay(b)) svc.nights += Math.round(part * dayCount(b));
+    else svc.days += 1;
     services.set(b.service, svc);
     if (paid > 0) people.set(b.paidTo || 'Not set', (people.get(b.paidTo || 'Not set') || 0) + paid * part);
     const notes = b.notes.toLowerCase();
     for (const [name, pattern] of EXTRAS) if (pattern.test(notes)) extras.set(name, (extras.get(name) || 0) + 1);
   }
   for (const r of rows) { r.price = Math.round(r.price); r.received = Math.round(r.received); r.due = r.price - r.received; }
-  return { rows, services: [...services.values()], people: [...people].map(([name, money]) => ({ name, money })),
+  return { rows, stays, services: [...services.values()], people: [...people].map(([name, money]) => ({ name, money })),
     extras: [...extras].map(([name, n]) => ({ name, n })) };
 }
 
@@ -1017,8 +1023,9 @@ function svg(tag, attrs, ...children) {
   return el;
 }
 
-/** One column per month (tap it to choose the month). `parts(row)` = [[value, class], ...] from the bottom up. */
-function barChart({ rows, max, fmt, parts, label, caption }) {
+/** One column per month (tap it to choose the month). `parts(row)` = [[value, class], ...]: stacked from the bottom up,
+ * or side by side when `grouped` (then values are written only on the chosen month, and only in the 6 month view). */
+function barChart({ rows, max, fmt, parts, label, caption, grouped }) {
   const [W, H, L, R, T, B] = [340, 190, 40, 4, 22, 28];
   const slot = (W - L - R) / rows.length;
   const barW = Math.min(slot * 0.6, 44);
@@ -1026,16 +1033,30 @@ function barChart({ rows, max, fmt, parts, label, caption }) {
   const nodes = [0, max / 2, max].map((tick) => [
     svg('line', { class: 'grid', x1: L, x2: W - R, y1: y(tick), y2: y(tick) }),
     svg('text', { x: L - 6, y: y(tick) + 4, 'text-anchor': 'end' }, fmt(tick))]);
+  const valueText = (x, top, value) => svg('text', { class: 'val', x, y: Math.max(top - 5, 12), 'text-anchor': 'middle' }, fmt(value));
   rows.forEach((row, i) => {
     const cx = L + slot * i + slot / 2;
     const picked = row.month === state.chartMonth;
+    const list = parts(row);
     const bars = [];
-    let base = 0;
-    for (const [value, cls] of parts(row)) {
-      if (value > 0) bars.push(svg('rect', { class: cls, x: cx - barW / 2, y: y(base + value), width: barW,
-        height: Math.max(1, y(base) - y(base + value)) }));
-      base += value;
+    if (grouped) {
+      const w = Math.min(slot * 0.4, 20);
+      list.forEach(([value, cls], k) => {
+        const x = cx - w * list.length / 2 + w * k;
+        if (value <= 0) return;
+        bars.push(svg('rect', { class: cls, x, y: y(value), width: w, height: Math.max(1, y(0) - y(value)) }));
+        if (picked && rows.length <= 6) bars.push(valueText(x + w / 2, y(value), value));
+      });
+    } else {
+      let base = 0;
+      for (const [value, cls] of list) {
+        if (value > 0) bars.push(svg('rect', { class: cls, x: cx - barW / 2, y: y(base + value), width: barW,
+          height: Math.max(1, y(base) - y(base + value)) }));
+        base += value;
+      }
+      if (base > 0 && (rows.length <= 6 || picked)) bars.push(valueText(cx, y(base), base));
     }
+    const empty = !list.some(([value]) => value > 0);
     nodes.push(svg('g', {
       class: 'col' + (row.coming ? ' coming' : '') + (picked ? ' picked' : ''),
       role: 'button',
@@ -1045,8 +1066,7 @@ function barChart({ rows, max, fmt, parts, label, caption }) {
     },
     picked ? svg('rect', { class: 'sel', x: cx - slot / 2 + 2, y: 2, width: slot - 4, height: H - 4, rx: 8 }) : null,
     svg('rect', { class: 'hit', x: cx - slot / 2, y: 0, width: slot, height: H }),
-    bars.length ? bars : svg('rect', { class: 'bar-zero', x: cx - barW / 2, y: y(0) - 2, width: barW, height: 2 }),
-    base > 0 && (rows.length <= 6 || picked) ? svg('text', { class: 'val', x: cx, y: Math.max(y(base) - 5, 12), 'text-anchor': 'middle' }, fmt(base)) : null,
+    empty ? svg('rect', { class: 'bar-zero', x: cx - barW / 2, y: y(0) - 2, width: barW, height: 2 }) : bars,
     svg('text', { class: 'month-name', x: cx, y: H - 9, 'text-anchor': 'middle' }, shortMonth(row.month))));
   });
   return svg('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': caption }, nodes);
@@ -1058,12 +1078,13 @@ function redrawKeepingPlace() {
   window.scrollTo(0, top);
 }
 
-/** A bar made of a track and a fill, `part` = 0..1. */
-function hBar(part) {
+/** A bar made of a track and a fill, `part` = 0..1. `before` (0..1) draws a thin marker: the earlier period. */
+function hBar(part, cls = 'fill', before) {
   const width = part > 0 ? Math.max(2, Math.min(100, part * 100)) : 0;
   return svg('svg', { class: 'hbar', viewBox: '0 0 100 10', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
     svg('rect', { class: 'track', width: 100, height: 10, rx: 1.4, ry: 5 }),
-    width ? svg('rect', { class: 'fill', width, height: 10, rx: 1.4, ry: 5 }) : null);
+    width ? svg('rect', { class: cls, width, height: 10, rx: 1.4, ry: 5 }) : null,
+    before > 0 ? svg('rect', { class: 'before', x: Math.min(before * 100, 99), width: 1, height: 10 }) : null);
 }
 
 /** Rows with a bar: [{ label, value, text, sub }], the longest bar belongs to the biggest value. */
@@ -1097,6 +1118,7 @@ function chartsScreen() {
   const rows = chosen ? [chosen] : stats.rows;
   const sum = (key) => rows.reduce((n, r) => n + r[key], 0);
   const nights = rows.reduce((n, r) => n + r.nights.size, 0);
+  const dayBookings = rows.reduce((n, r) => n + r.days.size, 0);
   const total = rows.reduce((n, r) => n + r.length, 0);
   const range = state.chartSpan === 12 ? first.slice(0, 4) : `${shortMonthYear(first)} – ${shortMonthYear(months[months.length - 1])}`;
   const span = chosen ? monthName(chosen.month) : range;
@@ -1113,19 +1135,55 @@ function chartsScreen() {
   });
   const nightsChart = barChart({
     rows: stats.rows,
-    max: 1,
+    max: niceMax(Math.max(0, ...stats.rows.map((r) => Math.max(r.nights.size, r.days.size) / r.length)), 1),
     fmt: (v) => Math.round(v * 100) + '%',
-    parts: (r) => [[r.nights.size / r.length, 'bar-nights']],
-    label: (r) => `${monthName(r.month)}: ${count(r.nights.size, 'night')} booked of ${r.length}`,
-    caption: 'Nights booked per month',
+    parts: (r) => [[r.nights.size / r.length, 'bar-nights'], [r.days.size / r.length, 'bar-days']],
+    grouped: true,
+    label: (r) => `${monthName(r.month)}: ${count(r.nights.size, 'sleep-over night')} of ${r.length}, `
+      + `${count(r.days.size, 'day')} with a day booking`,
+    caption: 'Sleep-over nights and day bookings per month',
   });
   const key = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
   const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.');
 
-  const services = [...stats.services].sort((a, b) => b.price - a.price || b.bookings - a.bookings).map((s) => ({
-    label: serviceTag(s.service), value: s.price || 0, text: s.price ? chartMoney(s.price) : '–',
-    sub: [count(s.bookings, 'booking'), s.nights ? count(s.nights, 'night') : ''].filter(Boolean).join(' · '),
-  }));
+  // Services have their own period: one month (with a step to the others) or the whole view, against the one before it.
+  const svcMonth = state.svcMonth || nowMonth;
+  const svcMonths = state.svcWhole ? months : [svcMonth];
+  const beforeMonths = state.svcWhole ? months.map((m) => addMonths(m, -state.chartSpan)) : [addMonths(svcMonth, -1)];
+  const now = chartStats(svcMonths);
+  const before = chartStats(beforeMonths);
+  const hasBefore = before.services.length > 0;
+  const svcName = state.svcWhole ? range : monthName(svcMonth);
+  const beforeName = state.svcWhole ? (state.chartSpan === 12 ? String(Number(first.slice(0, 4)) - 1)
+    : `${shortMonthYear(beforeMonths[0])} – ${shortMonthYear(beforeMonths[beforeMonths.length - 1])}`) : monthName(beforeMonths[0]);
+  const names = unique([...now.services, ...before.services].map((s) => s.service));
+  const none0 = { bookings: 0, nights: 0, days: 0, price: 0 };
+  const svcData = names.map((name) => ({ name, now: now.services.find((s) => s.service === name) || none0,
+    before: before.services.find((s) => s.service === name) || none0 }))
+    .filter((s) => s.now.bookings > 0)
+    .sort((a, b) => (b.now.nights + b.now.days) - (a.now.nights + a.now.days) || b.now.price - a.now.price);
+  const svcTop = Math.max(1, ...svcData.flatMap((s) => [s.now.nights, s.now.days, s.before.nights, s.before.days]));
+  const metric = (cls, value, earlier, unit) => (value || earlier ? h('div', { class: 'metric' },
+    hBar(value / svcTop, cls, hasBefore ? earlier / svcTop : 0),
+    h('small', null, count(value, unit) + (hasBefore ? ` · before: ${earlier}` : ''))) : null);
+  const services = svcData.map((s) => h('div', { class: 'hrow' },
+    h('div', { class: 'hrow-top' }, serviceTag(s.name), h('b', null, s.now.price ? chartMoney(s.now.price) : '–')),
+    metric('bar-nights', s.now.nights, s.before.nights, 'night'),
+    metric('bar-days', s.now.days, s.before.days, 'day')));
+  const svcPicker = [
+    h('div', { class: 'segment' },
+      button('One month', () => { state.svcWhole = false; redrawKeepingPlace(); }, state.svcWhole ? '' : 'active'),
+      button(state.chartSpan === 12 ? 'Whole year' : 'All 6 months', () => { state.svcWhole = true; redrawKeepingPlace(); },
+        state.svcWhole ? 'active' : '')),
+    state.svcWhole ? h('p', { class: 'part' }, svcName) : h('div', { class: 'cal-head' },
+      button('‹', () => { state.svcMonth = addMonths(svcMonth, -1); redrawKeepingPlace(); }, 'round', { 'aria-label': 'Earlier month' }),
+      h('h2', null, svcName),
+      button('›', () => { state.svcMonth = addMonths(svcMonth, 1); redrawKeepingPlace(); }, 'round', { 'aria-label': 'Later month' }))];
+  // Length of a sleep-over: bookings with a price that touch the period, counted with their whole length.
+  const lengths = now.stays.map((b) => ({ b, n: dayCount(b) }));
+  const longest = lengths.reduce((best, x) => (!best || x.n > best.n ? x : best), null);
+  const average = lengths.length ? lengths.reduce((n, x) => n + x.n, 0) / lengths.length : 0;
+  const nightsText = (n) => count(n, 'night');
   const people = [...stats.people].sort((a, b) => b.money - a.money).map((p) => ({
     label: h('span', { class: 'hrow-name' }, p.name), value: p.money, text: chartMoney(p.money) }));
   const extras = [...stats.extras].sort((a, b) => b.n - a.n).map((e) => ({
@@ -1150,15 +1208,26 @@ function chartsScreen() {
         tile('Still due', chartMoney(sum('due')))),
       hint),
 
-    chartCard('Occupancy', 'Share of the nights with guests sleeping over. Day bookings are not counted here.',
+    chartCard('Occupancy', 'Share of each month: nights with guests sleeping over, and days with a day booking.',
       nightsChart,
+      h('div', { class: 'legend' }, key('bar-nights', 'Sleep-over nights'), key('bar-days', 'Day bookings')),
       h('p', { class: 'part' }, span),
-      h('div', { class: 'totals' }, tile('Nights booked', `${nights} of ${total}`),
-        tile('Full', Math.round(nights / total * 100) + '%'),
+      h('div', { class: 'totals' }, tile('Nights', `${nights} of ${total}`),
+        tile('Day bookings', count(dayBookings, 'day')),
         tile('Bookings', String(chosen ? chosen.bookings : stats.rows.reduce((sum2, r) => sum2 + r.bookings, 0))))),
 
-    chartCard('Services', 'Money by service, and how many bookings and nights, for the whole view.',
-    services.length ? barRows(services) : none('Nothing booked in these months.')),
+    chartCard('Services', 'Nights for sleep-overs, days for day bookings. The thin line is the period before.',
+      svcPicker,
+      h('div', { class: 'legend' }, key('bar-nights', 'Nights'), key('bar-days', 'Days'),
+        hasBefore ? h('span', null, h('i', { class: 'key-before', 'aria-hidden': 'true' }), beforeName) : null),
+      services.length ? services : none('Nothing booked in this period.')),
+
+    chartCard('Length of a sleep-over', `${svcName}. Sleep-overs with a price; blocked days are left out.`,
+      lengths.length ? [
+        h('div', { class: 'totals' }, tile('Sleep-overs', String(lengths.length)),
+          tile('Average', nightsText(Math.round(average * 10) / 10)), tile('Longest', nightsText(longest.n))),
+        h('p', { class: 'chart-note' }, `Longest: ${rangeLabel(longest.b, true)}`)]
+        : none('No sleep-overs in this period.')),
 
     chartCard('Paid to', 'Money received, by who took it.',
       people.length ? barRows(people) : none('No payments noted in these months.')),

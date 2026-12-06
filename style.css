@@ -367,10 +367,14 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .bar-paid { fill: var(--c-paid); }
 .bar-due { fill: var(--c-due); }
 .bar-nights { fill: var(--stay); }
+.bar-days { fill: var(--accent); }
 .bar-zero { fill: var(--line); }
 .legend i.key-box { width: 12px; height: 12px; border-radius: 3px; }
 .legend i.key-box.bar-paid { background: var(--c-paid); }
 .legend i.key-box.bar-due { background: var(--c-due); }
+.legend i.key-box.bar-nights { background: var(--stay); }
+.legend i.key-box.bar-days { background: var(--accent); }
+.legend i.key-before { width: 3px; height: 14px; border-radius: 1px; background: var(--text); }
 
 .hrow { margin-top: 12px; }
 .hrow-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -380,6 +384,11 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .hbar { display: block; width: 100%; height: 10px; margin-top: 4px; }
 .hbar .track { fill: var(--soft); }
 .hbar .fill { fill: var(--accent); }
+.hbar .before { fill: var(--text); }
+.metric { margin-top: 4px; }
+.metric .hbar { margin-top: 2px; }
+.metric small { margin-top: 0; }
+.charts .chart-card .cal-head { margin-top: 6px; }
 
 /* ---------- detail ---------- */
 
