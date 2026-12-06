@@ -359,7 +359,7 @@ async function signIn(submit, message) {
     await setMeta('account', account);
     signinForm.password = '';
     cloudState.status = 'idle';
-    go({ name: 'list' });
+    go({ name: 'calendar' });
     syncNow();
   } catch (e) {
     if (!e.offline) console.warn('Sign-in failed', e.message);
@@ -388,7 +388,7 @@ function signinScreen() {
   const submit = h('button', { type: 'submit', class: 'btn primary' }, 'Sign in');
   const form = h('form', { novalidate: true, onsubmit: (e) => { e.preventDefault(); signIn(submit, message); } },
     field('Email', email), field('Password', password, show), message, submit);
-  return [header(again ? 'Sign in' : "Shubby's Villa", again ? () => go({ name: 'list' }) : null),
+  return [header(again ? 'Sign in' : "Shubby's Villa", again ? () => go({ name: 'calendar' }) : null),
     h('main', { class: 'signin' },
       h('p', null, again ? 'Sign in again to keep your devices the same.' : 'Sign in once on this device to see the bookings.'),
       form,

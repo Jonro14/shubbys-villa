@@ -466,6 +466,11 @@
     formErrors,
     afterSave,
     listExtras,
+    overall: ({ received }) => {                  // the Overall card of Charts: all expenses and the profit so far
+      const spent = sum(store.expenses);
+      return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Profit', chartMoney(received - spent)),
+        tile('Margin', received > 0 ? Math.round((received - spent) / received * 100) + '%' : '–'));
+    },
     dayDetails: (day) => {
       const list = store.expenses.filter((e) => e.date === day).sort(byExpenseDate);
       return list.length ? [h('h3', { class: 'part' }, 'Expenses this day'), list.map((e) => expenseCard(e))] : null;

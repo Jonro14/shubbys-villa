@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, onAdd, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark, dayDetails) before this file. This page defines none, so nothing below changes for it.
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark, dayDetails, overall) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 1;                // bump + add a migration when the record changes
@@ -389,7 +389,7 @@ const state = {
     account: null, sync: null, deleted: {} },        // sharing, see sync.js
   safeMode: false,
   version: '',
-  screen: { name: 'list' },
+  screen: { name: 'calendar' },
   filters: { search: '', moneyDue: false, service: '', paidTo: '', past: false },
   calMonth: todayStr().slice(0, 7),
   calDay: todayStr(),
@@ -627,7 +627,7 @@ function go(screen) {
 
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
   signin: signinScreen, ...ext.screens };
-const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
+const TABS = [['calendar', 'Calendar'], ['list', 'List'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
 
 function render() {
   // A device that never signed in shows only the sign-in. (Not when the database failed to open: show that problem.)
@@ -923,6 +923,7 @@ function calendarScreen() {
   const stays = stayRows();
   for (let i = 0; i < length; i++) cells.push(calendarCell(addDays(first, i), stays));
   return [header('Calendar'), h('main', null,
+    banners(),
     h('div', { class: 'cal-head' },
       button('‹', () => showMonth(addMonths(month, -1)), 'round', { 'aria-label': 'Previous month' }),
       h('h2', null, monthName(month)),
@@ -932,6 +933,8 @@ function calendarScreen() {
       cells),
     legend(),
     month === state.today.slice(0, 7) ? null : button('Go to today', () => showMonth(state.today.slice(0, 7)), 'quiet'),
+    state.bookings.length ? null : h('div', { class: 'empty' }, h('p', null, 'No bookings yet.'),
+      button('Import backup', pickBackupFile, 'secondary')),
     dayBookings(state.calDay),
     ext.dayDetails?.(state.calDay))];
 }
@@ -1123,6 +1126,30 @@ function chartCard(title, note, ...content) {
   return h('section', { class: 'chart-card' }, h('h2', null, title), note ? h('p', { class: 'chart-note' }, note) : null, content);
 }
 
+/** The whole business since the first booking, whatever month is chosen below. */
+function overallCard() {
+  const dates = state.bookings.map((b) => b.startDate);
+  const firstMonth = dates.reduce((a, b) => (a < b ? a : b)).slice(0, 7);
+  const lastMonth = state.bookings.map((b) => endOf(b)).reduce((a, b) => (a > b ? a : b)).slice(0, 7);
+  const months = [];
+  for (let m = firstMonth; m <= lastMonth && months.length < 240; m = addMonths(m, 1)) months.push(m);
+  const all = chartStats(months);
+  const sum = (key) => all.rows.reduce((n, r) => n + r[key], 0);
+  const withInput = all.rows.filter((r) => r.price > 0 || r.bookings);
+  const best = all.rows.reduce((top, r) => (!top || r.price > top.price ? r : top), null);
+  const days = all.rows.reduce((n, r) => n + r.days.size, 0);
+  const perMonth = withInput.length ? sum('price') / withInput.length : 0;
+  return chartCard('Overall', `Everything since ${shortMonthYear(firstMonth)}, whatever month you choose below.`,
+    h('div', { class: 'totals' }, tile('Bookings', String(state.bookings.length)),
+      tile('Sleep-over nights', String(all.rows.reduce((n, r) => n + r.nights.size, 0))), tile('Day bookings', count(days, 'day'))),
+    h('div', { class: 'totals' }, tile('Booked', chartMoney(sum('price'))), tile('Received', chartMoney(sum('received'))),
+      tile('Still due', chartMoney(sum('due')))),
+    h('div', { class: 'totals' }, tile('Per month', chartMoney(perMonth)),
+      tile('Best month', best && best.price ? `${shortMonth(best.month)} ${chartMoney(best.price)}` : '–'),
+      tile('Months', String(withInput.length))),
+    ext.overall?.({ received: sum('received') }));
+}
+
 function chartsScreen() {
   const head = header('Charts');
   if (!state.bookings.length) {
@@ -1135,6 +1162,13 @@ function chartsScreen() {
   if (state.chartMonth === null) state.chartMonth = months.includes(nowMonth) ? nowMonth : '';
   if (!months.includes(state.chartMonth)) state.chartMonth = '';
   const stats = chartStats(months);
+  // 6 months: months with nothing booked yet (or any more) are not drawn, except this month. The year always shows 12.
+  const trimmed = state.chartSpan === 6 && stats.rows.some((r) => r.bookings);
+  if (trimmed) {
+    const kept = stats.rows.map((r, i) => (r.bookings || r.month === nowMonth ? i : -1)).filter((i) => i >= 0);
+    stats.rows = stats.rows.slice(kept[0], kept[kept.length - 1] + 1);
+  }
+  const hidden = stats.rows.length < months.length;
   const chosen = stats.rows.find((r) => r.month === state.chartMonth);
   const rows = chosen ? [chosen] : stats.rows;
   const sum = (key) => rows.reduce((n, r) => n + r[key], 0);
@@ -1165,7 +1199,8 @@ function chartsScreen() {
     caption: 'Sleep-over nights and day bookings per month',
   });
   const key = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
-  const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.');
+  const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.'
+    + (hidden ? ' Months with nothing booked are not shown.' : ''));
 
   // Services have their own period: one month (with a step to the others) or the whole view, against the one before it.
   const svcMonth = state.svcMonth || nowMonth;
@@ -1220,6 +1255,8 @@ function chartsScreen() {
       h('h2', null, range),
       button('›', () => move(state.chartSpan), 'round', { 'aria-label': 'Later months' })),
     state.chartStart ? button('Go to now', () => { state.chartStart = ''; state.chartMonth = null; render(); }, 'quiet') : null,
+
+    overallCard(),
 
     chartCard('Money', 'TZS per month. Advance not recorded counts as still due.',
       moneyChart,
