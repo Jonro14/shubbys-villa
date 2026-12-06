@@ -346,6 +346,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 /* ---------- charts ---------- */
 
 .charts .quiet { margin-top: 4px; }
+.charts .segment { margin: 0 0 12px; }
 .chart-card { margin-top: 16px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .chart-card h2 { font-size: 20px; }
 .chart-card .part { margin-top: 12px; font-size: 17px; }
