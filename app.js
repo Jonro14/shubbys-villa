@@ -3,7 +3,7 @@
 /* Shubby's Villa - offline booking app. Spec: docs/APP_SPEC.md, data: docs/DATA.md. PDF: pdf.js.
  * Sharing between devices: sync.js (docs/SYNC.md).
  * Sections: constants, helpers, dates, money, data model, storage, state, backup,
- * screens (list, calendar, detail, form, backup), start-up. */
+ * screens (list, calendar, charts, detail, form, backup), start-up. */
 
 // ---------------------------------------------------------------- constants
 
@@ -389,6 +389,8 @@ const state = {
   filters: { search: '', moneyDue: false, service: '', paidTo: '', past: false },
   calMonth: todayStr().slice(0, 7),
   calDay: todayStr(),
+  chartStart: '',                       // first month of the charts ('' = one month back from today)
+  chartMonth: null,                     // chosen month ('' = none, null = not chosen yet: this month)
   draft: null,
   listScroll: 0,
   today: todayStr(),
@@ -616,9 +618,9 @@ function go(screen) {
   window.scrollTo(0, screen.name === 'list' ? state.listScroll : 0);
 }
 
-const SCREENS = { list: listScreen, calendar: calendarScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
+const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
   signin: signinScreen };
-const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['backup', 'Backup']];
+const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['charts', 'Charts'], ['backup', 'Backup']];
 
 function render() {
   // A device that never signed in shows only the sign-in. (Not when the database failed to open: show that problem.)
@@ -909,6 +911,254 @@ function calendarScreen() {
     legend(),
     month === state.today.slice(0, 7) ? null : button('Go to today', () => showMonth(state.today.slice(0, 7)), 'quiet'),
     dayBookings(state.calDay))];
+}
+
+// ---------------------------------------------------------------- charts screen
+// Money and nights of a stay are shared between calendar months by the days (nights) that fall in each month.
+
+const CHART_MONTHS = 6;                 // months in one view
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Words in the notes that count as an "extra" (docs/APP_SPEC.md). Lower case; add a line to count a new one.
+const EXTRAS = [
+  ['Picnic', /picnic/],
+  ['Decoration', /\bdeco|\bdecor|mapambo/],
+  ['Honeymoon', /honeymoon/],
+  ['Cake', /\bcake|\bkeki\b/],
+  ['Photos', /\bphoto|\bpicha\b/],
+  ['Music / DJ', /\bdj\b|music|muziki/],
+  ['BBQ', /\bbbq|barbecue|nyama choma/],
+];
+
+const daysBetween = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 86400000);
+const shortMonth = (m) => MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3);
+const shortMonthYear = (m) => `${shortMonth(m)} ${m.slice(0, 4)}`;
+const monthLength = (m) => daysBetween(m + '-01', addMonths(m, 1) + '-01');
+
+/** 1.2M, 180K, 950. Whole numbers of thousands or one decimal: easy to read on a chart. */
+function chartMoney(n) {
+  const v = Math.round(n);
+  if (v >= 1000000) return String(Math.round(v / 100000) / 10) + 'M';
+  if (v >= 1000) return String(Math.round(v / 100) / 10) + 'K';
+  return String(v);
+}
+
+/** The pieces of a booking inside the months first..last: [{ month, days, from, to }]. */
+function monthShares(b, first, last) {
+  const shares = [];
+  const end = endOf(b);
+  const from = b.startDate.slice(0, 7) > first ? b.startDate.slice(0, 7) : first;
+  const to = end.slice(0, 7) < last ? end.slice(0, 7) : last;
+  for (let month = from; month <= to; month = addMonths(month, 1)) {
+    const a = b.startDate > month + '-01' ? b.startDate : month + '-01';
+    const lastDay = addDays(addMonths(month, 1) + '-01', -1);
+    const z = end < lastDay ? end : lastDay;
+    shares.push({ month, days: daysBetween(a, z) + 1, from: a, to: z });
+  }
+  return shares;
+}
+
+/** First month of the view: one month back, so she sees last month and the coming ones. */
+const chartFirst = () => state.chartStart || addMonths(state.today.slice(0, 7), -1);
+
+/** Everything the charts show for the months of the view. */
+function chartStats(months) {
+  const [first, last] = [months[0], months[months.length - 1]];
+  const nowMonth = state.today.slice(0, 7);
+  const rows = months.map((month) => ({ month, price: 0, received: 0, nights: new Set(), bookings: 0,
+    length: monthLength(month), coming: month > nowMonth }));
+  const byMonth = new Map(rows.map((r) => [r.month, r]));
+  const services = new Map();
+  const people = new Map();
+  const extras = new Map();
+  for (const b of state.bookings) {
+    const shares = monthShares(b, first, last);
+    if (!shares.length) continue;
+    const price = b.price > 0 ? b.price : 0;
+    const paid = Math.min(b.advance || 0, price);
+    const part = shares.reduce((sum, s) => sum + s.days, 0) / dayCount(b);      // the part inside the view, 0..1
+    for (const s of shares) {
+      const row = byMonth.get(s.month);
+      row.price += price * s.days / dayCount(b);
+      row.received += paid * s.days / dayCount(b);
+      row.bookings++;
+      if (isStay(b)) for (let day = s.from; day <= s.to; day = addDays(day, 1)) row.nights.add(day);
+    }
+    const svc = services.get(b.service) || { service: b.service, bookings: 0, nights: 0, price: 0 };
+    svc.bookings++;
+    svc.price += price * part;
+    if (isStay(b)) svc.nights += Math.round(part * dayCount(b));
+    services.set(b.service, svc);
+    if (paid > 0) people.set(b.paidTo || 'Not set', (people.get(b.paidTo || 'Not set') || 0) + paid * part);
+    const notes = b.notes.toLowerCase();
+    for (const [name, pattern] of EXTRAS) if (pattern.test(notes)) extras.set(name, (extras.get(name) || 0) + 1);
+  }
+  for (const r of rows) { r.price = Math.round(r.price); r.received = Math.round(r.received); r.due = r.price - r.received; }
+  return { rows, services: [...services.values()], people: [...people].map(([name, money]) => ({ name, money })),
+    extras: [...extras].map(([name, n]) => ({ name, n })) };
+}
+
+/** 1, 2, 5 times a power of ten that is at least v: a tidy top for the axis. */
+function niceMax(v, empty) {
+  if (!(v > 0)) return empty;
+  const pow = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 5, 10].map((m) => m * pow).find((m) => v <= m) || 10 * pow;
+}
+
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, val] of Object.entries(attrs || {})) {
+    if (val === null || val === undefined || val === false) continue;
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), val);
+    else el.setAttribute(key, val);
+  }
+  append(el, children);
+  return el;
+}
+
+/** One column per month (tap it to choose the month). `parts(row)` = [[value, class], ...] from the bottom up. */
+function barChart({ rows, max, fmt, parts, label, caption }) {
+  const [W, H, L, R, T, B] = [340, 190, 40, 4, 22, 28];
+  const slot = (W - L - R) / rows.length;
+  const barW = Math.min(slot * 0.6, 44);
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  const nodes = [0, max / 2, max].map((tick) => [
+    svg('line', { class: 'grid', x1: L, x2: W - R, y1: y(tick), y2: y(tick) }),
+    svg('text', { x: L - 6, y: y(tick) + 4, 'text-anchor': 'end' }, fmt(tick))]);
+  rows.forEach((row, i) => {
+    const cx = L + slot * i + slot / 2;
+    const picked = row.month === state.chartMonth;
+    const bars = [];
+    let base = 0;
+    for (const [value, cls] of parts(row)) {
+      if (value > 0) bars.push(svg('rect', { class: cls, x: cx - barW / 2, y: y(base + value), width: barW,
+        height: Math.max(1, y(base) - y(base + value)) }));
+      base += value;
+    }
+    nodes.push(svg('g', {
+      class: 'col' + (row.coming ? ' coming' : '') + (picked ? ' picked' : ''),
+      role: 'button',
+      tabindex: '0',
+      'aria-label': label(row),
+      onclick: () => { state.chartMonth = picked ? '' : row.month; redrawKeepingPlace(); },
+    },
+    picked ? svg('rect', { class: 'sel', x: cx - slot / 2 + 2, y: 2, width: slot - 4, height: H - 4, rx: 8 }) : null,
+    svg('rect', { class: 'hit', x: cx - slot / 2, y: 0, width: slot, height: H }),
+    bars.length ? bars : svg('rect', { class: 'bar-zero', x: cx - barW / 2, y: y(0) - 2, width: barW, height: 2 }),
+    base > 0 ? svg('text', { class: 'val', x: cx, y: Math.max(y(base) - 5, 12), 'text-anchor': 'middle' }, fmt(base)) : null,
+    svg('text', { class: 'month-name', x: cx, y: H - 9, 'text-anchor': 'middle' }, shortMonth(row.month))));
+  });
+  return svg('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': caption }, nodes);
+}
+
+function redrawKeepingPlace() {
+  const top = window.scrollY;
+  render();
+  window.scrollTo(0, top);
+}
+
+/** A bar made of a track and a fill, `part` = 0..1. */
+function hBar(part) {
+  const width = part > 0 ? Math.max(2, Math.min(100, part * 100)) : 0;
+  return svg('svg', { class: 'hbar', viewBox: '0 0 100 10', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    svg('rect', { class: 'track', width: 100, height: 10, rx: 1.4, ry: 5 }),
+    width ? svg('rect', { class: 'fill', width, height: 10, rx: 1.4, ry: 5 }) : null);
+}
+
+/** Rows with a bar: [{ label, value, text, sub }], the longest bar belongs to the biggest value. */
+function barRows(list) {
+  const top = Math.max(0, ...list.map((r) => r.value));
+  return list.map((r) => h('div', { class: 'hrow' },
+    h('div', { class: 'hrow-top' }, r.label, h('b', null, r.text)),
+    hBar(top ? r.value / top : 0),
+    r.sub ? h('small', null, r.sub) : null));
+}
+
+const tile = (label, text) => h('span', null, h('small', null, label), h('b', null, text));
+
+function chartCard(title, note, ...content) {
+  return h('section', { class: 'chart-card' }, h('h2', null, title), note ? h('p', { class: 'chart-note' }, note) : null, content);
+}
+
+function chartsScreen() {
+  const head = header('Charts');
+  if (!state.bookings.length) {
+    return [head, h('main', null, h('div', { class: 'empty' },
+      h('p', null, 'No bookings yet.'), h('p', null, 'Charts appear when you add bookings.')))];
+  }
+  const first = chartFirst();
+  const months = Array.from({ length: CHART_MONTHS }, (_, i) => addMonths(first, i));
+  const nowMonth = state.today.slice(0, 7);
+  if (state.chartMonth === null) state.chartMonth = months.includes(nowMonth) ? nowMonth : '';
+  if (!months.includes(state.chartMonth)) state.chartMonth = '';
+  const stats = chartStats(months);
+  const chosen = stats.rows.find((r) => r.month === state.chartMonth);
+  const rows = chosen ? [chosen] : stats.rows;
+  const sum = (key) => rows.reduce((n, r) => n + r[key], 0);
+  const nights = rows.reduce((n, r) => n + r.nights.size, 0);
+  const total = rows.reduce((n, r) => n + r.length, 0);
+  const span = chosen ? monthName(chosen.month) : `${shortMonthYear(first)} – ${shortMonthYear(months[months.length - 1])}`;
+  const move = (n) => { state.chartStart = addMonths(first, n); state.chartMonth = null; render(); };
+
+  const moneyChart = barChart({
+    rows: stats.rows,
+    max: niceMax(Math.max(0, ...stats.rows.map((r) => r.price)), 100000),
+    fmt: chartMoney,
+    parts: (r) => [[r.received, 'bar-paid'], [r.due, 'bar-due']],
+    label: (r) => `${monthName(r.month)}: booked ${fullMoney(r.price)}, received ${fullMoney(r.received)}, due ${fullMoney(r.due)}`,
+    caption: 'Money per month',
+  });
+  const nightsChart = barChart({
+    rows: stats.rows,
+    max: 1,
+    fmt: (v) => Math.round(v * 100) + '%',
+    parts: (r) => [[r.nights.size / r.length, 'bar-nights']],
+    label: (r) => `${monthName(r.month)}: ${count(r.nights.size, 'night')} booked of ${r.length}`,
+    caption: 'Nights booked per month',
+  });
+  const key = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
+  const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.');
+
+  const services = [...stats.services].sort((a, b) => b.price - a.price || b.bookings - a.bookings).map((s) => ({
+    label: serviceTag(s.service), value: s.price || 0, text: s.price ? chartMoney(s.price) : '–',
+    sub: [count(s.bookings, 'booking'), s.nights ? count(s.nights, 'night') : ''].filter(Boolean).join(' · '),
+  }));
+  const people = [...stats.people].sort((a, b) => b.money - a.money).map((p) => ({
+    label: h('span', { class: 'hrow-name' }, p.name), value: p.money, text: chartMoney(p.money) }));
+  const extras = [...stats.extras].sort((a, b) => b.n - a.n).map((e) => ({
+    label: h('span', { class: 'hrow-name' }, e.name), value: e.n, text: count(e.n, 'booking') }));
+  const none = (text) => h('p', { class: 'chart-note' }, text);
+
+  return [head, h('main', { class: 'charts' },
+    h('div', { class: 'cal-head' },
+      button('‹', () => move(-CHART_MONTHS), 'round', { 'aria-label': 'Earlier months' }),
+      h('h2', null, `${shortMonthYear(first)} – ${shortMonthYear(months[months.length - 1])}`),
+      button('›', () => move(CHART_MONTHS), 'round', { 'aria-label': 'Later months' })),
+    state.chartStart ? button('Go to now', () => { state.chartStart = ''; state.chartMonth = null; render(); }, 'quiet') : null,
+
+    chartCard('Money', 'TZS per month. Advance not recorded counts as still due.',
+      moneyChart,
+      h('div', { class: 'legend' }, key('bar-paid', 'Received'), key('bar-due', 'Still due')),
+      h('p', { class: 'part' }, span),
+      h('div', { class: 'totals' }, tile('Booked', chartMoney(sum('price'))), tile('Received', chartMoney(sum('received'))),
+        tile('Still due', chartMoney(sum('due')))),
+      hint),
+
+    chartCard('Occupancy', 'Share of the nights with guests sleeping over. Day bookings are not counted here.',
+      nightsChart,
+      h('p', { class: 'part' }, span),
+      h('div', { class: 'totals' }, tile('Nights booked', `${nights} of ${total}`),
+        tile('Full', Math.round(nights / total * 100) + '%'),
+        tile('Bookings', String(chosen ? chosen.bookings : stats.rows.reduce((sum2, r) => sum2 + r.bookings, 0))))),
+
+    chartCard('Services', 'Money by service, and how many bookings and nights. All months shown above.',
+    services.length ? barRows(services) : none('Nothing booked in these months.')),
+
+    chartCard('Paid to', 'Money received, by who took it.',
+      people.length ? barRows(people) : none('No payments noted in these months.')),
+
+    chartCard('Extras', 'Counted from the words in the notes (picnic, deco, honeymoon, cake…).',
+      extras.length ? barRows(extras) : none('No extras found in the notes of these months.')))];
 }
 
 // ---------------------------------------------------------------- detail screen
