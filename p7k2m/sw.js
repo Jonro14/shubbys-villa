@@ -1,18 +1,23 @@
 'use strict';
 
-// OWNER app. Bump on EVERY change of a file in app/owner/ (or of ../style.css), or the phone keeps the old version.
-const CACHE_VERSION = 'o1';
+// Bump on EVERY change of any file in app/ (it keeps its own copy of the villa files), together with ../sw.js: both
+// must show the SAME number (the tests check it), or her phone keeps the old version.
+const CACHE_VERSION = 'v9';
 
-// All GitHub Pages sites of one account share the origin: only touch caches with this prefix (the villa app has its own).
-const PREFIX = 'shubbys-owner-';
+// All GitHub Pages sites of one account share the origin: only touch caches with this prefix.
+const PREFIX = 'shubbys-ext-';
 const CACHE = PREFIX + CACHE_VERSION;
 
 // Every file of app/ must be listed here, or it is missing offline.
 const FILES = [
   './',
   'index.html',
-  'owner.js',
-  '../style.css',                      // the villa's style sheet: same look
+  'ext.js',
+  'ext.css',
+  '../app.js',
+  '../pdf.js',
+  '../sync.js',
+  '../style.css',
   'manifest.json',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',

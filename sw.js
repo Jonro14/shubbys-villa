@@ -39,12 +39,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
-  // The owner app (app/owner/) is a separate app with its own worker: never answer for it here.
-  if (new URL(request.url).pathname.includes('/owner/')) return;
   event.respondWith(caches.open(CACHE).then(async (cache) => {
     const hit = await cache.match(request, { ignoreSearch: true });
     if (hit) return hit;
-    if (request.mode === 'navigate') {
+    // Only this app's own address falls back to its page: another page inside the folder (a different app) is not hijacked.
+    if (request.mode === 'navigate' && new URL(request.url).pathname === new URL('./', self.location).pathname) {
       const page = await cache.match('index.html');
       if (page) return page;
     }

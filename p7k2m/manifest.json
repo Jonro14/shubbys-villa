@@ -1,7 +1,7 @@
 {
-  "name": "Villa Owner (private)",
-  "short_name": "Villa Owner",
-  "description": "Private expenses for the villa owner, works without internet.",
+  "name": "Shubbys Villa +",
+  "short_name": "Villa +",
+  "description": "Villa bookings and more, works without internet.",
   "lang": "en",
   "start_url": "./",
   "scope": "./",

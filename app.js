@@ -8,10 +8,14 @@
 // ---------------------------------------------------------------- constants
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
+// Optional extension: another page may define window.villaExt (tabs, screens, onAdd, formScreens, detail, charts, backup,
+// banners, title, init, dbName) before this file. This page defines none, so nothing below changes for it.
+const ext = window.villaExt || {};
+const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 1;                // bump + add a migration when the record changes
 const MIGRATIONS = {};                 // { 1: (booking) => bookingInVersion2 }
-const LS_BOOKINGS = APP_ID + '.bookings';
-const LS_META = APP_ID + '.meta';
+const LS_BOOKINGS = DB_NAME + '.bookings';
+const LS_META = DB_NAME + '.meta';
 
 const SERVICES = ['Gathering', 'Malazi', 'Bridal', 'Party', 'Birthday', 'Baby Shower', 'Airbnb'];
 const PAID_TO = ['Peace', 'Shubby'];
@@ -283,7 +287,7 @@ function openDB() {
   return new Promise((resolve, reject) => {
     // Safari sometimes never answers the first open: give up after a while and retry.
     const timer = setTimeout(() => reject(new Error('timeout')), 4000);
-    const req = indexedDB.open(APP_ID, 1);
+    const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('bookings')) db.createObjectStore('bookings', { keyPath: 'id' });
@@ -622,8 +626,8 @@ function go(screen) {
 }
 
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
-  signin: signinScreen };
-const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['charts', 'Charts'], ['backup', 'Backup']];
+  signin: signinScreen, ...ext.screens };
+const TABS = [['list', 'List'], ['calendar', 'Calendar'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
 
 function render() {
   // A device that never signed in shows only the sign-in. (Not when the database failed to open: show that problem.)
@@ -641,7 +645,7 @@ let refreshResults = null;              // redraws only the cards of the list
 /** Draws again after news from another device, without disturbing what she is doing. */
 function refresh() {
   const { name, id, from } = state.screen;
-  if (name === 'form' || name === 'signin') return;
+  if (name === 'form' || name === 'signin' || ext.formScreens?.includes(name)) return;
   if (name === 'detail' && !findBooking(id)) {
     go({ name: from || 'list' });
     toast('Deleted on another device');
@@ -670,7 +674,9 @@ function addButton() {
     type: 'button',
     class: 'fab',
     'aria-label': 'Add booking',
-    onclick: () => openForm(null, state.screen.name === 'calendar' ? state.calDay : ''),
+    onclick: () => {
+      if (!ext.onAdd?.(state.screen.name)) openForm(null, state.screen.name === 'calendar' ? state.calDay : '');
+    },
   }, '+');
 }
 
@@ -769,6 +775,7 @@ function banners() {
     state.safeMode ? h('div', { class: 'banner warn' },
       'There is a problem opening your bookings. Close the app completely and open it again.') : null,
     syncBanner(),
+    ext.banners?.(),
     backupIsOld() ? h('div', { class: 'banner' },
       h('span', null, state.meta.lastBackup ? 'No backup for over 30 days.' : 'No backup yet.'),
       button('Backup now', exportBackup, 'small')) : null,
@@ -818,7 +825,7 @@ function listScreen() {
   refreshResults = update;
   update();
   const pdf = state.bookings.length ? button('Share PDF', sharePDF, 'top-action') : null;
-  return [header("Shubby's Villa", null, pdf), h('main', null, banners(), search, filters, segment, results)];
+  return [header(ext.title || "Shubby's Villa", null, pdf), h('main', null, banners(), search, filters, segment, results)];
 }
 
 // ---------------------------------------------------------------- calendar screen
@@ -937,12 +944,13 @@ const shortMonth = (m) => MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3);
 const shortMonthYear = (m) => `${shortMonth(m)} ${m.slice(0, 4)}`;
 const monthLength = (m) => daysBetween(m + '-01', addMonths(m, 1) + '-01');
 
-/** 1.2M, 180K, 950. Whole numbers of thousands or one decimal: easy to read on a chart. */
+/** 1.2M, 180K, 950, -28K. Whole numbers of thousands or one decimal: easy to read on a chart. */
 function chartMoney(n) {
-  const v = Math.round(n);
-  if (v >= 1000000) return String(Math.round(v / 100000) / 10) + 'M';
-  if (v >= 1000) return String(Math.round(v / 100) / 10) + 'K';
-  return String(v);
+  const v = Math.round(Math.abs(n));
+  const sign = n < 0 && v > 0 ? '-' : '';
+  if (v >= 1000000) return sign + String(Math.round(v / 100000) / 10) + 'M';
+  if (v >= 1000) return sign + String(Math.round(v / 100) / 10) + 'K';
+  return sign + String(v);
 }
 
 /** The pieces of a booking inside the months first..last: [{ month, days, from, to }]. */
@@ -1208,6 +1216,8 @@ function chartsScreen() {
         tile('Still due', chartMoney(sum('due')))),
       hint),
 
+    ext.charts?.({ months, stats, chosen, span, key }),
+
     chartCard('Occupancy', 'Share of each month: nights with guests sleeping over, and days with a day booking.',
       nightsChart,
       h('div', { class: 'legend' }, key('bar-nights', 'Sleep-over nights'), key('bar-days', 'Day bookings')),
@@ -1299,6 +1309,7 @@ function detailScreen() {
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
       row('Notes', b.notes)),
+    ext.detail?.(b),
     dueOf(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
     button('Edit', () => openForm(b), 'secondary'),
     button('Delete', () => confirmDelete(b, back), 'danger-outline'))];
@@ -1583,6 +1594,7 @@ function backupScreen() {
     button('Export backup', exportBackup, 'primary'),
     button('Import backup', pickBackupFile, 'secondary'),
     button('Export to Excel (CSV)', exportCSV, 'secondary'),
+    ext.backup?.(),
     h('p', { class: 'version' }, state.version ? 'Version ' + state.version : ''))];
 }
 
@@ -1642,7 +1654,7 @@ function onResume() {
   syncNow();
   if (state.today === todayStr()) return;
   state.today = todayStr();
-  if (state.screen.name !== 'form') render();
+  if (state.screen.name !== 'form' && !ext.formScreens?.includes(state.screen.name)) render();
 }
 
 async function start() {
@@ -1650,6 +1662,7 @@ async function start() {
   db = store.db;
   state.safeMode = store.safeMode;
   await loadData();
+  await ext.init?.();
   if (await startServiceWorker()) return;
   render();
   navigator.storage?.persist?.().catch(() => {});
