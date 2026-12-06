@@ -191,6 +191,7 @@ body.with-tabs main { padding-bottom: calc(var(--tabs) + 100px); }
 .btn.small { width: auto; min-height: 44px; margin: 6px 0 0; padding: 6px 14px; font-size: 16px; border-color: var(--accent); color: var(--accent); }
 .btn.top-action { flex: none; width: auto; min-height: 44px; margin: 0 0 0 auto; padding: 6px 14px; font-size: 16px; border-color: var(--accent); color: var(--accent); }
 .btn.back { width: auto; min-height: 44px; margin: 0; padding: 4px 10px 4px 0; border: 0; background: none; color: var(--accent); }
+.btn:disabled { opacity: 0.35; }
 .btn.round { flex: none; width: 48px; height: 48px; min-height: 48px; margin: 0; padding: 0; border-radius: 50%; font-size: 26px; line-height: 1; }
 
 /* ---------- inputs ---------- */

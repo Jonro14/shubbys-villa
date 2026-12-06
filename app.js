@@ -393,7 +393,8 @@ const state = {
   filters: { search: '', moneyDue: false, service: '', paidTo: '', past: false },
   calMonth: todayStr().slice(0, 7),
   calDay: todayStr(),
-  chartStart: '',                       // first month of the charts ('' = the default for the view)
+  chartStart: '',                       // first month of the year view ('' = this year)
+  chartShift: 0,                        // 6 months view: how many months with bookings it is moved from the default
   svcWhole: false,                      // Services: false = one month (svcMonth), true = the whole chart view
   svcMonth: '',                         // Services month ('' = this month)
   chartSpan: 6,                         // months in the view: 6, or 12 = the calendar year
@@ -1007,6 +1008,7 @@ function chartStats(months) {
     const part = shares.reduce((sum, s) => sum + s.days, 0) / dayCount(b);      // the part inside the view, 0..1
     for (const s of shares) {
       const row = byMonth.get(s.month);
+      if (!row) continue;
       row.price += price * s.days / dayCount(b);
       row.received += paid * s.days / dayCount(b);
       row.bookings++;
@@ -1126,20 +1128,24 @@ function chartCard(title, note, ...content) {
   return h('section', { class: 'chart-card' }, h('h2', null, title), note ? h('p', { class: 'chart-note' }, note) : null, content);
 }
 
-/** The whole business since the first booking, whatever month is chosen below. */
-function overallCard() {
-  const dates = state.bookings.map((b) => b.startDate);
-  const firstMonth = dates.reduce((a, b) => (a < b ? a : b)).slice(0, 7);
-  const lastMonth = state.bookings.map((b) => endOf(b)).reduce((a, b) => (a > b ? a : b)).slice(0, 7);
+/** Every month from the first booking to the last, with its numbers (the whole business). */
+function allTime() {
+  const firstMonth = state.bookings.map((b) => b.startDate).reduce((x, y) => (x < y ? x : y)).slice(0, 7);
+  const lastMonth = state.bookings.map((b) => endOf(b)).reduce((x, y) => (x > y ? x : y)).slice(0, 7);
   const months = [];
   for (let m = firstMonth; m <= lastMonth && months.length < 240; m = addMonths(m, 1)) months.push(m);
-  const all = chartStats(months);
+  return { firstMonth, all: chartStats(months) };
+}
+
+/** The whole business since the first booking, whatever month or period is chosen above. */
+function overallCard(everything) {
+  const { firstMonth, all } = everything;
   const sum = (key) => all.rows.reduce((n, r) => n + r[key], 0);
-  const withInput = all.rows.filter((r) => r.price > 0 || r.bookings);
+  const withInput = all.rows.filter((r) => r.bookings > 0);
   const best = all.rows.reduce((top, r) => (!top || r.price > top.price ? r : top), null);
   const days = all.rows.reduce((n, r) => n + r.days.size, 0);
   const perMonth = withInput.length ? sum('price') / withInput.length : 0;
-  return chartCard('Overall', `Everything since ${shortMonthYear(firstMonth)}, whatever month you choose below.`,
+  return chartCard('Overall', `Everything since ${shortMonthYear(firstMonth)}, whatever month or period is chosen above.`,
     h('div', { class: 'totals' }, tile('Bookings', String(state.bookings.length)),
       tile('Sleep-over nights', String(all.rows.reduce((n, r) => n + r.nights.size, 0))), tile('Day bookings', count(days, 'day'))),
     h('div', { class: 'totals' }, tile('Booked', chartMoney(sum('price'))), tile('Received', chartMoney(sum('received'))),
@@ -1156,29 +1162,48 @@ function chartsScreen() {
     return [head, h('main', null, h('div', { class: 'empty' },
       h('p', null, 'No bookings yet.'), h('p', null, 'Charts appear when you add bookings.')))];
   }
-  const first = chartFirst();
-  const months = Array.from({ length: state.chartSpan }, (_, i) => addMonths(first, i));
   const nowMonth = state.today.slice(0, 7);
+  const everything = allTime();
+  // 6 months: always six, but only months with a booking. They end at the last such month up to 3 months from now, and the
+  // arrows move through the months with bookings. Year: the calendar year, 12 months.
+  const active = everything.all.rows.filter((r) => r.bookings > 0).map((r) => r.month);
+  let first;
+  let months;
+  let startIdx = 0;
+  if (state.chartSpan === 12) {
+    first = chartFirst();
+    months = Array.from({ length: 12 }, (_, i) => addMonths(first, i));
+  } else {
+    const near = active.filter((m) => m <= addMonths(nowMonth, 3));
+    const anchor = near.length ? active.indexOf(near[near.length - 1]) : Math.min(5, active.length - 1);
+    const end = Math.min(Math.max(anchor + state.chartShift, Math.min(5, active.length - 1)), active.length - 1);
+    state.chartShift = end - anchor;
+    startIdx = Math.max(0, end - 5);
+    months = active.slice(startIdx, end + 1);
+    first = months[0];
+  }
   if (state.chartMonth === null) state.chartMonth = months.includes(nowMonth) ? nowMonth : '';
   if (!months.includes(state.chartMonth)) state.chartMonth = '';
   const stats = chartStats(months);
-  // 6 months: months with nothing booked yet (or any more) are not drawn, except this month. The year always shows 12.
-  const trimmed = state.chartSpan === 6 && stats.rows.some((r) => r.bookings);
-  if (trimmed) {
-    const kept = stats.rows.map((r, i) => (r.bookings || r.month === nowMonth ? i : -1)).filter((i) => i >= 0);
-    stats.rows = stats.rows.slice(kept[0], kept[kept.length - 1] + 1);
-  }
-  const hidden = stats.rows.length < months.length;
   const chosen = stats.rows.find((r) => r.month === state.chartMonth);
   const rows = chosen ? [chosen] : stats.rows;
   const sum = (key) => rows.reduce((n, r) => n + r[key], 0);
   const nights = rows.reduce((n, r) => n + r.nights.size, 0);
   const dayBookings = rows.reduce((n, r) => n + r.days.size, 0);
   const total = rows.reduce((n, r) => n + r.length, 0);
-  const range = state.chartSpan === 12 ? first.slice(0, 4) : `${shortMonthYear(first)} – ${shortMonthYear(months[months.length - 1])}`;
+  const lastShown = months[months.length - 1];
+  const range = state.chartSpan === 12 ? first.slice(0, 4)
+    : (first === lastShown ? shortMonthYear(first) : `${shortMonthYear(first)} – ${shortMonthYear(lastShown)}`);
   const span = chosen ? monthName(chosen.month) : range;
-  const setSpan = (n) => { state.chartSpan = n; state.chartStart = ''; state.chartMonth = null; render(); };
-  const move = (n) => { state.chartStart = addMonths(first, n); state.chartMonth = null; render(); };
+  const setSpan = (n) => { state.chartSpan = n; state.chartStart = ''; state.chartShift = 0; state.chartMonth = null; render(); };
+  const move = (n) => {
+    if (state.chartSpan === 12) state.chartStart = addMonths(first, n); else state.chartShift += n;
+    state.chartMonth = null;
+    render();
+  };
+  const moved = state.chartSpan === 12 ? state.chartStart : state.chartShift !== 0;
+  const atStart = state.chartSpan === 6 && startIdx === 0;
+  const atEnd = state.chartSpan === 6 && startIdx + months.length >= active.length;
 
   const moneyChart = barChart({
     rows: stats.rows,
@@ -1200,18 +1225,19 @@ function chartsScreen() {
   });
   const key = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
   const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.'
-    + (hidden ? ' Months with nothing booked are not shown.' : ''));
+    + (state.chartSpan === 6 ? ' Only months with bookings are shown.' : ''));
 
   // Services have their own period: one month (with a step to the others) or the whole view, against the one before it.
   const svcMonth = state.svcMonth || nowMonth;
   const svcMonths = state.svcWhole ? months : [svcMonth];
-  const beforeMonths = state.svcWhole ? months.map((m) => addMonths(m, -state.chartSpan)) : [addMonths(svcMonth, -1)];
+  const beforeMonths = !state.svcWhole ? [addMonths(svcMonth, -1)] : state.chartSpan === 12 ? months.map((m) => addMonths(m, -12))
+    : active.slice(Math.max(0, startIdx - 6), startIdx);
   const now = chartStats(svcMonths);
-  const before = chartStats(beforeMonths);
+  const before = beforeMonths.length ? chartStats(beforeMonths) : { services: [] };
   const hasBefore = before.services.length > 0;
   const svcName = state.svcWhole ? range : monthName(svcMonth);
   const beforeName = state.svcWhole ? (state.chartSpan === 12 ? String(Number(first.slice(0, 4)) - 1)
-    : `${shortMonthYear(beforeMonths[0])} – ${shortMonthYear(beforeMonths[beforeMonths.length - 1])}`) : monthName(beforeMonths[0]);
+    : (beforeMonths.length ? `${shortMonthYear(beforeMonths[0])} – ${shortMonthYear(beforeMonths[beforeMonths.length - 1])}` : '')) : monthName(beforeMonths[0]);
   const names = unique([...now.services, ...before.services].map((s) => s.service));
   const none0 = { bookings: 0, nights: 0, days: 0, price: 0 };
   const svcData = names.map((name) => ({ name, now: now.services.find((s) => s.service === name) || none0,
@@ -1251,12 +1277,10 @@ function chartsScreen() {
       button('6 months', () => setSpan(6), state.chartSpan === 6 ? 'active' : ''),
       button('Year', () => setSpan(12), state.chartSpan === 12 ? 'active' : '')),
     h('div', { class: 'cal-head' },
-      button('‹', () => move(-state.chartSpan), 'round', { 'aria-label': 'Earlier months' }),
+      button('‹', () => move(-state.chartSpan), 'round', { 'aria-label': 'Earlier months', disabled: atStart }),
       h('h2', null, range),
-      button('›', () => move(state.chartSpan), 'round', { 'aria-label': 'Later months' })),
-    state.chartStart ? button('Go to now', () => { state.chartStart = ''; state.chartMonth = null; render(); }, 'quiet') : null,
-
-    overallCard(),
+      button('›', () => move(state.chartSpan), 'round', { 'aria-label': 'Later months', disabled: atEnd })),
+    moved ? button('Go to now', () => { state.chartStart = ''; state.chartShift = 0; state.chartMonth = null; render(); }, 'quiet') : null,
 
     chartCard('Money', 'TZS per month. Advance not recorded counts as still due.',
       moneyChart,
@@ -1293,7 +1317,9 @@ function chartsScreen() {
       people.length ? barRows(people) : none('No payments noted in these months.')),
 
     chartCard('Extras', 'Counted from the words in the notes (picnic, deco, honeymoon, cake…).',
-      extras.length ? barRows(extras) : none('No extras found in the notes of these months.')))];
+      extras.length ? barRows(extras) : none('No extras found in the notes of these months.')),
+
+    overallCard(everything))];
 }
 
 // ---------------------------------------------------------------- detail screen
