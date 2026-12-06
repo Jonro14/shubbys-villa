@@ -250,6 +250,7 @@ function syncNow() {
         syncWanted = false;
         cloudState.status = await syncOnce();
         cloudState.checked = new Date();
+        await ext.afterSync?.();
       } while (syncWanted);
     } catch (e) {
       cloudState.status = e.signIn ? 'signin' : e.offline ? 'offline' : 'error';

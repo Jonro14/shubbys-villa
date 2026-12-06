@@ -1,8 +1,8 @@
 'use strict';
 
 /* Extension of the villa app: the page in this folder loads this file BEFORE ../app.js; app.js then calls the hooks below.
- * Everything else is the villa app itself (same bookings, sign-in and sync). The EXPENSES typed here live only on this phone,
- * in their own database, and are never sent anywhere. Spec: docs/ (not published). The helpers (h, button, ask,
+ * Everything else is the villa app itself (same bookings, sign-in and sync). The EXPENSES typed here live in their own
+ * database on this device and are shared only with her other devices through their own cloud collection. Spec: docs/ (not published). The helpers (h, button, ask,
  * barChart...) come from app.js and are only used when a hook runs, after both files are loaded. */
 
 (() => {
@@ -15,7 +15,8 @@
   const MAX_KINDS = 3;                                   // kinds of expense drawn together in Charts
   const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
 
-  const store = { expenses: [], meta: { customCategories: [], lastBackup: null }, db: null, broken: false };
+  const store = { expenses: [], meta: { customCategories: [], lastBackup: null, expSync: { cursor: null, known: {} }, expDeleted: {} },
+    db: null, broken: false };
   let draft = null;                                      // the expense being typed
   let kindsPicked = null;                                // kinds chosen in Charts (null = the default)
 
@@ -126,14 +127,172 @@
     }
   }
 
-  async function saveExpense(expense) {
+  async function saveExpense(wanted) {
+    // always later than the last change of this expense, so the newest change wins on every device
+    const previous = store.expenses.find((x) => x.id === wanted.id)?.updatedAt || store.meta.expDeleted[wanted.id];
+    const expense = { ...wanted, updatedAt: previous ? laterThan(previous, wanted.updatedAt) : wanted.updatedAt };
     await store.db.save([expense]);
     store.expenses = [...store.expenses.filter((x) => x.id !== expense.id), expense];
+    if (store.meta.expDeleted[expense.id]) {
+      const { [expense.id]: gone, ...rest } = store.meta.expDeleted;
+      await setMeta('expDeleted', rest);
+    }
+    syncSoon();
   }
 
   async function deleteExpense(id) {
+    const last = store.expenses.find((e) => e.id === id)?.updatedAt;
+    const mark = last ? laterThan(last, new Date().toISOString()) : new Date().toISOString();
+    await setMeta('expDeleted', { ...store.meta.expDeleted, [id]: mark });     // the mark travels like a change
     await store.db.remove(id);
     store.expenses = store.expenses.filter((e) => e.id !== id);
+    syncSoon();
+  }
+
+  // ---------------------------------------------------------------- sharing with her other devices
+  // Collection `expenses` in the villa cloud, one document per expense, laid out like the bookings (docs/SYNC.md): id, updatedAt,
+  // version, data (the record as text) or deleted, changedAt (server time). The villa app never reads or writes it. The same
+  // villa login is used (decision 43), so the security rules of the cloud must allow `expenses` (docs/SYNC.md).
+
+  const expStatus = { state: 'idle', checked: null };      // idle | ok | offline | denied | error | old
+
+  function parseExpenseDoc(doc) {
+    const f = doc.fields || {};
+    const id = f.id?.stringValue;
+    const at = f.updatedAt?.stringValue;
+    if (!id || !at) return null;
+    const entry = { id, at, rev: doc.updateTime, changed: f.changedAt?.timestampValue || null, expense: null };
+    if (f.deleted?.booleanValue) return entry;
+    const version = Number(f.version?.integerValue) || 1;
+    if (version > DATA_VERSION) return { ...entry, newer: true };
+    try {
+      const expense = normalizeExpense(migrate(JSON.parse(f.data.stringValue), version));
+      return expense ? { ...entry, expense: { ...expense, id, updatedAt: at } } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function readExpenseDocs(cursor) {
+    const query = { from: [{ collectionId: 'expenses' }], orderBy: [{ field: { fieldPath: 'changedAt' } }] };
+    if (cursor) {
+      query.where = { fieldFilter: { field: { fieldPath: 'changedAt' }, op: 'GREATER_THAN',
+        value: { timestampValue: new Date(millis(cursor) - OVERLAP).toISOString() } } };
+    }
+    const rows = await cloud(`${DOCS}:runQuery`, { structuredQuery: query });
+    return rows.map((row) => row.document && parseExpenseDoc(row.document)).filter(Boolean);
+  }
+
+  /** Takes changes from the cloud: for the same expense a change made here and not sent yet wins only if it is later. */
+  async function applyRemoteExpenses(entries) {
+    const sync = store.meta.expSync;
+    const byId = new Map(store.expenses.map((e) => [e.id, e]));
+    const deleted = { ...store.meta.expDeleted };
+    const seen = {};
+    const toSave = [];
+    const toRemove = [];
+    for (const e of entries) {
+      if (e.newer || sync.known[e.id]?.rev === e.rev) continue;
+      const mine = byId.get(e.id)?.updatedAt || deleted[e.id];
+      const unsentHere = mine && mine !== sync.known[e.id]?.at;
+      seen[e.id] = { at: e.at, rev: e.rev };
+      if (unsentHere && isLater(mine, e.at)) continue;
+      if (e.expense) {
+        byId.set(e.id, e.expense);
+        delete deleted[e.id];
+        toSave.push(e.expense);
+      } else {
+        if (byId.delete(e.id)) toRemove.push(e.id);
+        deleted[e.id] = e.at;
+      }
+    }
+    if (!Object.keys(seen).length) return false;
+    store.expenses = [...byId.values()];
+    store.meta.expDeleted = deleted;
+    await Promise.all([store.db.save(toSave), ...toRemove.map((id) => store.db.remove(id)), store.db.setMeta('expDeleted', deleted)]);
+    Object.assign(sync.known, seen);
+    return toSave.length + toRemove.length > 0;
+  }
+
+  /** Ids of the changes made here that the cloud does not have yet. */
+  function unsentExpenses() {
+    const { known } = store.meta.expSync;
+    const { expDeleted } = store.meta;
+    return [...store.expenses.filter((e) => known[e.id]?.at !== e.updatedAt).map((e) => e.id),
+      ...Object.keys(expDeleted).filter((id) => known[id]?.at !== expDeleted[id] && !store.expenses.some((e) => e.id === id))];
+  }
+
+  /** Sends one expense. If another device changed it first, takes that change into account and tries again. */
+  async function sendExpense(id) {
+    const sync = store.meta.expSync;
+    let took = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const expense = store.expenses.find((x) => x.id === id);
+      const at = expense ? expense.updatedAt : store.meta.expDeleted[id];
+      if (!at || sync.known[id]?.at === at) return took;
+      const fields = { id: { stringValue: id }, updatedAt: { stringValue: at } };
+      if (expense) {
+        fields.version = { integerValue: String(DATA_VERSION) };
+        fields.data = { stringValue: JSON.stringify(expense) };
+      } else {
+        fields.deleted = { booleanValue: true };           // nothing of the expense stays in the cloud
+      }
+      const rev = sync.known[id]?.rev;
+      try {
+        const r = await cloud(`${DOCS}:commit`, { writes: [{
+          update: { name: `${DOCS}/expenses/${docId(id)}`, fields },
+          updateTransforms: [{ fieldPath: 'changedAt', setToServerValue: 'REQUEST_TIME' }],
+          currentDocument: rev ? { updateTime: rev } : { exists: false },
+        }] });
+        sync.known[id] = { at, rev: r.writeResults[0].updateTime };
+        return took;
+      } catch (e) {
+        if (!['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'ABORTED', 'NOT_FOUND'].includes(e.code)) throw e;
+        try {
+          const entry = parseExpenseDoc(await cloud(`${DOCS}/expenses/${encodeURIComponent(docId(id))}`));
+          if (!entry || entry.newer) throw e;
+          took = await applyRemoteExpenses([entry]) || took;
+        } catch (again) {
+          if (again.status !== 404) throw again;
+          delete sync.known[id];
+        }
+      }
+    }
+    return took;
+  }
+
+  /** Called by the villa sync after each successful run. Its own problems never disturb the bookings. */
+  async function afterSync() {
+    if (store.broken || !store.db) return;
+    const sync = store.meta.expSync;
+    try {
+      const entries = await readExpenseDocs(sync.cursor);
+      let changed = await applyRemoteExpenses(entries);
+      const newer = entries.some((e) => e.newer);
+      if (!newer) sync.cursor = newestChange(sync.cursor, entries);
+      try {
+        for (const id of unsentExpenses()) changed = await sendExpense(id) || changed;
+      } finally {
+        await store.db.setMeta('expSync', sync);
+        if (changed) refresh();
+      }
+      expStatus.state = newer ? 'old' : 'ok';
+      expStatus.checked = new Date();
+    } catch (e) {
+      expStatus.state = e.offline ? 'offline' : (e.status === 403 || e.code === 'PERMISSION_DENIED') ? 'denied' : 'error';
+      if (!e.offline) console.warn('Expenses not shared', e.message);
+    }
+  }
+
+  function sharingText() {
+    const waiting = unsentExpenses().length;
+    if (expStatus.state === 'denied') return 'Not shared with your other devices yet: the sharing of expenses is not switched on in the cloud.';
+    if (expStatus.state === 'old') return 'Close the app and open it twice to update it.';
+    if (waiting) return `${count(waiting, 'expense change')} waiting to be shared with your other devices.`;
+    if (expStatus.state === 'offline') return 'No internet now. News from your other devices comes later.';
+    if (expStatus.state === 'error') return 'Sharing expenses does not work right now. Trying again soon.';
+    if (!expStatus.checked) return 'Checking…';
+    return `Shared with your other devices. Checked at ${pad(expStatus.checked.getHours())}:${pad(expStatus.checked.getMinutes())}.`;
   }
 
   // ---------------------------------------------------------------- backup, import, CSV (expenses only)
@@ -200,9 +359,14 @@
       [{ label: 'Add', value: true, cls: 'primary' }]);
     if (!ok) return undefined;
     const byId = new Map(store.expenses.map((e) => [e.id, e]));
-    const toSave = result.expenses.filter((e) => !byId.has(e.id) || isLater(e.updatedAt, byId.get(e.id).updatedAt));
+    const gone = store.meta.expDeleted;
+    const now = new Date().toISOString();
+    const toSave = result.expenses.filter((e) => !byId.has(e.id) || isLater(e.updatedAt, byId.get(e.id).updatedAt))
+      .map((e) => (gone[e.id] ? { ...e, updatedAt: laterThan(gone[e.id], now) } : e));      // importing a removed expense brings it back
     await store.db.save(toSave);
     store.expenses = [...store.expenses.filter((e) => !toSave.some((x) => x.id === e.id)), ...toSave];
+    if (toSave.some((e) => gone[e.id])) await setMeta('expDeleted', Object.fromEntries(Object.entries(gone).filter(([id]) => !toSave.some((e) => e.id === id))));
+    syncSoon();
     render();
     return tell('Done', `${count(toSave.length, 'expense')} added or updated, ${result.expenses.length - toSave.length} already there.`);
   }
@@ -385,8 +549,9 @@
   function backup() {
     return h('div', { class: 'ext-backup' },
       h('h3', { class: 'part' }, 'Your expenses'),
-      h('p', { class: 'muted' }, 'Only on this phone. Make a backup of them too: the shared bookings '
+      h('p', { class: 'muted' }, 'Shared only with your own devices. Make a backup of them too: the bookings '
         + 'are backed up above.'),
+      h('p', { class: 'sync-line' }, sharingText()),
       h('p', { class: 'muted' }, `${count(store.expenses.length, 'expense')} · Last backup: ${store.meta.lastBackup
         ? dayLabel(todayFrom(store.meta.lastBackup), true) : 'never'}`),
       button('Export expenses', exportExpenses, 'primary'),
@@ -462,6 +627,7 @@
     formScreens: ['expenseForm'],
     screens: { expenseForm: expenseFormScreen },
     onAdd,
+    afterSync,
     formValues,
     formField,
     formErrors,
