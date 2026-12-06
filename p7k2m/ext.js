@@ -221,11 +221,15 @@
 
   // ---------------------------------------------------------------- add / edit form
 
-  function openExpense(expense, bookingId = '') {
+  function openExpense(expense, bookingId = '', date = todayStr()) {
     draft = expense ? { ...expense, amountText: String(expense.amount), newCategory: '' }
-      : { id: '', date: todayStr(), amountText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId };
+      : { id: '', date, amountText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId };
     go({ name: 'expenseForm', from: state.screen.name, bookingId: state.screen.id });          // where to go back to
   }
+
+  /** Where the expense form returns to: the booking page, the Calendar or the List. */
+  const backTarget = () => (state.screen.from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' }
+    : { name: state.screen.from === 'calendar' ? 'calendar' : 'list' });
 
   function field(label, control, extra) {
     return h('div', { class: 'field' }, h('label', null, label), control, extra);
@@ -233,7 +237,7 @@
 
   function expenseFormScreen() {
     const d = draft;
-    const back = state.screen.from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'list' };
+    const back = backTarget();
     const options = categoryOptions();
     const bookings = [...state.bookings].sort(byDate).reverse();
     const select = h('select', {
@@ -280,9 +284,9 @@
       await tell('Not saved', 'The expense could not be saved. Close the app completely, open it again and try once more.');
       return;
     }
-    const from = state.screen.from;
+    const back = backTarget();
     draft = null;
-    go(from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'list' });
+    go(back);
     toast('Saved');
   }
 
@@ -292,9 +296,9 @@
       [{ label: 'Yes, delete', value: true, cls: 'danger' }]);
     if (!ok) return;
     await deleteExpense(d.id);
-    const from = state.screen.from;
+    const back = backTarget();
     draft = null;
-    go(from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'list' });
+    go(back);
     toast('Deleted');
   }
 
@@ -433,14 +437,15 @@
   const listExtras = (when) => store.expenses.filter((e) => !findBooking(e.bookingId) && (e.date < state.today) === (when === 'past'))
     .map((e) => ({ date: e.date, node: expenseCard(e) }));
 
-  /** The + button of the List: a booking or an extra expense. */
+  /** The + button of the List and of the Calendar (the chosen day): a booking or an expense. */
   function onAdd(screenName) {
-    if (screenName !== 'list') return false;
+    if (screenName !== 'list' && screenName !== 'calendar') return false;
+    const day = screenName === 'calendar' ? state.calDay : '';
     ask('What do you want to add?', '', [
       { label: 'A booking', value: 'booking', cls: 'primary' },
-      { label: 'An extra expense', value: 'expense', cls: 'secondary' }]).then((what) => {
-      if (what === 'booking') openForm(null, '');
-      else if (what === 'expense') openExpense(null);
+      { label: 'An expense', value: 'expense', cls: 'secondary' }]).then((what) => {
+      if (what === 'booking') openForm(null, day);
+      else if (what === 'expense') openExpense(null, '', day || todayStr());
     });
     return true;
   }
@@ -461,6 +466,7 @@
     formErrors,
     afterSave,
     listExtras,
+    dayMark: (day) => (store.expenses.some((e) => e.date === day) ? h('i', { class: 'exp-mark', 'aria-hidden': 'true' }) : null),
     init,
     detail,
     charts,
