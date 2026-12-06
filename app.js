@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, onAdd, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark) before this file. This page defines none, so nothing below changes for it.
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark, dayDetails) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 1;                // bump + add a migration when the record changes
@@ -932,7 +932,8 @@ function calendarScreen() {
       cells),
     legend(),
     month === state.today.slice(0, 7) ? null : button('Go to today', () => showMonth(state.today.slice(0, 7)), 'quiet'),
-    dayBookings(state.calDay))];
+    dayBookings(state.calDay),
+    ext.dayDetails?.(state.calDay))];
 }
 
 // ---------------------------------------------------------------- charts screen

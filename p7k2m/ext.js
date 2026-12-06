@@ -466,6 +466,10 @@
     formErrors,
     afterSave,
     listExtras,
+    dayDetails: (day) => {
+      const list = store.expenses.filter((e) => e.date === day).sort(byExpenseDate);
+      return list.length ? [h('h3', { class: 'part' }, 'Expenses this day'), list.map((e) => expenseCard(e))] : null;
+    },
     dayMark: (day) => (store.expenses.some((e) => e.date === day) ? h('i', { class: 'exp-mark', 'aria-hidden': 'true' }) : null),
     init,
     detail,
