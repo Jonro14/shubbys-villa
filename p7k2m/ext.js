@@ -208,31 +208,15 @@
   const backupIsOld = () => store.expenses.length > 0 && (!store.meta.lastBackup
     || Date.now() - Date.parse(store.meta.lastBackup) > BACKUP_DAYS * 86400000);
 
-  // ---------------------------------------------------------------- expenses screen
+  // ---------------------------------------------------------------- expense cards (booking details and List)
 
   function expenseCard(e, showBooking = true) {
     const b = e.bookingId ? findBooking(e.bookingId) : null;
-    return h('button', { type: 'button', class: 'card', onclick: () => openExpense(e) },
+    return h('button', { type: 'button', class: 'card expense' + (e.date < state.today ? ' past' : ''), onclick: () => openExpense(e) },
       h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, dayLabel(e.date)), h('span', { class: 'tag' }, e.category)),
       h('span', { class: 'card-row' }, h('span', { class: 'card-name' }, fullMoney(e.amount))),
       showBooking && e.bookingId ? h('span', { class: 'card-guests' }, b ? 'For ' + bookingLabel(b) : 'For a booking that was removed') : null,
       e.note ? h('span', { class: 'card-guests' }, e.note) : null);
-  }
-
-  function expensesScreen() {
-    const list = [...store.expenses].sort(byExpenseDate).reverse();
-    const months = unique(list.map((e) => e.date.slice(0, 7)));
-    const body = list.length ? months.map((month) => {
-      const mine = list.filter((e) => e.date.startsWith(month));
-      return h('section', { class: 'month' }, h('h2', null, monthName(month)),
-        h('div', { class: 'totals' }, h('span', null, h('small', null, 'Spent'), h('b', null, shortMoney(sum(mine)))),
-          h('span', null, h('small', null, 'Entries'), h('b', null, String(mine.length)))),
-        mine.map((e) => expenseCard(e)));
-    }) : h('div', { class: 'empty' }, h('p', null, 'No expenses yet.'), h('p', null, 'Tap + to add one.'));
-    return [header('Expenses'), h('main', null,
-      h('p', { class: 'chart-note' }, 'Only you see this. It stays on this phone.'),
-      store.broken ? h('div', { class: 'banner warn' }, 'There is a problem opening your expenses. Close the app completely and open it again.') : null,
-      body)];
   }
 
   // ---------------------------------------------------------------- add / edit form
@@ -249,7 +233,7 @@
 
   function expenseFormScreen() {
     const d = draft;
-    const back = state.screen.from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'expenses' };
+    const back = state.screen.from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'list' };
     const options = categoryOptions();
     const bookings = [...state.bookings].sort(byDate).reverse();
     const select = h('select', {
@@ -298,7 +282,7 @@
     }
     const from = state.screen.from;
     draft = null;
-    go(from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'expenses' });
+    go(from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'list' });
     toast('Saved');
   }
 
@@ -310,7 +294,7 @@
     await deleteExpense(d.id);
     const from = state.screen.from;
     draft = null;
-    go(from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'expenses' });
+    go(from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' } : { name: 'list' });
     toast('Deleted');
   }
 
@@ -381,7 +365,7 @@
         byCategory.length ? byCategory.map((c) => h('div', { class: 'hrow' },
           h('div', { class: 'hrow-top' }, h('span', { class: 'hrow-name' }, c.name), h('b', null, chartMoney(c.total))),
           hBar(topCategory ? c.total / topCategory : 0),
-          h('small', null, `${count(c.mine.length, 'entry')} · ${Math.round(c.total / spent * 100)}%`)))
+          h('small', null, `${c.mine.length} ${c.mine.length === 1 ? 'entry' : 'entries'} · ${Math.round(c.total / spent * 100)}%`)))
           : h('p', { class: 'chart-note' }, 'No expenses in this period.')),
       chartCard('Bookings with expenses', `${span}. Profit = money received minus the expenses of that booking.`,
         perBooking.length ? perBooking.map((x) => h('button', { type: 'button', class: 'hrow link',
@@ -405,6 +389,62 @@
       button('Export expenses to Excel (CSV)', exportExpensesCSV, 'secondary'));
   }
 
+  // ---- the "Expenses" field of the booking form: the total of this booking's expenses (one entry: editable; several: read only)
+
+  const formValues = (bookingId) => {
+    const mine = bookingId ? expensesOf(bookingId) : [];
+    return { extExpense: mine.length ? String(sum(mine)) : '', extCount: mine.length };
+  };
+
+  function formField() {
+    const v = state.draft.values;
+    if (v.extCount > 1) {
+      return field('Expenses (only you see this)', h('p', { class: 'muted' },
+        `${fullMoney(Number(v.extExpense))} in ${v.extCount} entries. Change them on the booking page.`));
+    }
+    return moneyField('extExpense', 'Expenses (only you see this)', () => {});
+  }
+
+  const formErrors = (v) => (Number.isNaN(parseMoney(v.extExpense)) ? [['extExpense', 'Write the expenses in numbers.']] : []);
+
+  /** After the booking is saved: its one expense is created, changed or (asked first) removed. */
+  async function afterSave(booking, v) {
+    if (v.extCount > 1 || store.broken) return;
+    const amount = parseMoney(v.extExpense) || 0;
+    const mine = expensesOf(booking.id);
+    const before = mine.length ? mine[0].amount : 0;
+    if (amount === before) return;
+    try {
+      if (amount > 0) {
+        const now = new Date().toISOString();
+        await saveExpense(normalizeExpense(mine.length ? { ...mine[0], amount, updatedAt: now }
+          : { id: newId(), date: booking.startDate, amount, category: 'Other', bookingId: booking.id, createdAt: now, updatedAt: now }));
+      } else if (await ask('Remove the expense of this booking?', `${fullMoney(before)} · ${mine[0].category}`,
+        [{ label: 'Yes, remove', value: true, cls: 'danger' }])) {
+        await deleteExpense(mine[0].id);
+      }
+    } catch (e) {
+      console.error(e);
+      await tell('Expense not saved', 'The booking is saved, but its expense is not. Open the booking and try again.');
+    }
+  }
+
+  /** The List: expenses that belong to no booking, among the bookings by date. `when` = 'coming' | 'past'. */
+  const listExtras = (when) => store.expenses.filter((e) => !findBooking(e.bookingId) && (e.date < state.today) === (when === 'past'))
+    .map((e) => ({ date: e.date, node: expenseCard(e) }));
+
+  /** The + button of the List: a booking or an extra expense. */
+  function onAdd(screenName) {
+    if (screenName !== 'list') return false;
+    ask('What do you want to add?', '', [
+      { label: 'A booking', value: 'booking', cls: 'primary' },
+      { label: 'An extra expense', value: 'expense', cls: 'secondary' }]).then((what) => {
+      if (what === 'booking') openForm(null, '');
+      else if (what === 'expense') openExpense(null);
+    });
+    return true;
+  }
+
   const todayFrom = (iso) => {
     const d = new Date(iso);
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -413,14 +453,14 @@
   window.villaExt = {
     dbName: 'shubbys_villa_ext',              // this app's own copy of the bookings: NEVER rename
     title: "Shubby's Villa +",
-    tabs: [['expenses', 'Expenses']],
-    screens: { expenses: expensesScreen, expenseForm: expenseFormScreen },
     formScreens: ['expenseForm'],
-    onAdd: (screenName) => {
-      if (screenName !== 'expenses') return false;
-      openExpense(null);
-      return true;
-    },
+    screens: { expenseForm: expenseFormScreen },
+    onAdd,
+    formValues,
+    formField,
+    formErrors,
+    afterSave,
+    listExtras,
     init,
     detail,
     charts,

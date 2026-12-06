@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, onAdd, formScreens, detail, charts, backup,
-// banners, title, init, dbName) before this file. This page defines none, so nothing below changes for it.
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 1;                // bump + add a migration when the record changes
@@ -734,13 +734,20 @@ function monthTotals(list) {
     cell('Remaining', sum(dueOf)));
 }
 
-/** Cards grouped by month. `all` = the bookings the month totals are made of. */
-function monthGroups(list, all = list) {
-  const months = unique(list.map((b) => b.startDate.slice(0, 7)));
-  return months.map((month) => h('section', { class: 'month' },
-    h('h2', null, monthName(month)),
-    monthTotals(all.filter((b) => b.startDate.startsWith(month))),
-    list.filter((b) => b.startDate.startsWith(month)).map(card)));
+/** Cards grouped by month. `all` = the bookings the month totals are made of. `extra` = [{ date, node }] of an extension,
+ *  shown among the cards by date (`past` = newest first). */
+function monthGroups(list, all = list, extra = [], past = false) {
+  const months = unique([...list.map((b) => b.startDate.slice(0, 7)), ...extra.map((x) => x.date.slice(0, 7))]).sort();
+  if (past) months.reverse();
+  return months.map((month) => {
+    const items = [...list.filter((b) => b.startDate.startsWith(month)).map((b) => ({ date: b.startDate, node: card(b) })),
+      ...extra.filter((x) => x.date.startsWith(month))];
+    items.sort((a, b) => (past ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
+    return h('section', { class: 'month' },
+      h('h2', null, monthName(month)),
+      monthTotals(all.filter((b) => b.startDate.startsWith(month))),
+      items.map((x) => x.node));
+  });
 }
 
 function listResults() {
@@ -756,12 +763,16 @@ function listResults() {
   const past = all.filter(isPast).reverse();
   const both = f.moneyDue || f.search.trim() !== '';
   // A month total covers the whole month, except in "Money due": there it covers its section (old debts apart).
-  const section = (title, list) => (list.length
-    ? [title ? h('h3', { class: 'part' }, title) : null, monthGroups(list, f.moneyDue ? list : all)] : null);
+  const filtered = f.moneyDue || f.service || f.paidTo || f.search.trim() !== '';
+  const section = (title, list, when = '') => {
+    const extra = filtered || !when ? [] : ext.listExtras?.(when) || [];
+    return list.length || extra.length
+      ? [title ? h('h3', { class: 'part' }, title) : null, monthGroups(list, f.moneyDue ? list : all, extra, when === 'past')] : null;
+  };
   let parts;
   if (f.moneyDue) parts = [section('Past – not paid yet', past), section(past.length ? 'Coming up' : '', coming)];
   else if (both) parts = [section('', coming), section('Past', past)];
-  else parts = [section('', f.past ? past : coming)];
+  else parts = [section('', f.past ? past : coming, f.past ? 'past' : 'coming')];
   if (parts.flat(Infinity).some(Boolean)) return parts;
   let text = 'Nothing found.';
   if (!both && !f.service && !f.paidTo) text = f.past ? 'No past bookings.' : 'No upcoming bookings.';
@@ -1336,6 +1347,7 @@ function openForm(booking, day) {
     kids: b.kids || 0,
     guestsText: str(b.guestsText),
     notes: str(b.notes),
+    ...ext.formValues?.(b.id),
   };
   state.draft = { id: b.id || null, values, original: JSON.stringify(values), back: state.screen };
   go({ name: 'form' });
@@ -1457,6 +1469,7 @@ function readDraft() {
   if (!cleanText(v.clientName)) errors.push(['clientName', "Write the client's name."]);
   if (Number.isNaN(price)) errors.push(['price', 'Write the price in numbers.']);
   if (Number.isNaN(advance)) errors.push(['advance', 'Write the advance in numbers.']);
+  if (ext.formErrors) errors.push(...ext.formErrors(v));
   if (errors.length) return { errors };
   const old = findBooking(state.draft.id);
   const noSteps = !v.adults && !v.kids;
@@ -1521,6 +1534,7 @@ async function submitForm() {
   try {
     await saveBooking(booking);
     await rememberOptions(booking);
+    await ext.afterSave?.(booking, state.draft.values);
     const back = state.draft.back;
     state.draft = null;
     state.calDay = booking.startDate;
@@ -1566,6 +1580,7 @@ function formScreen() {
     moneyField('advance', 'Advance paid', checkMoney),
     remaining,
     choice('paidTo', 'newName', 'Paid to', nameOptions(), '—', 'New name (write it)'),
+    ext.formField?.(),
     h('div', { class: 'field' }, h('span', { class: 'label' }, 'Guests'),
       stepper('adults', 'Adults'),
       stepper('kids', 'Kids')),

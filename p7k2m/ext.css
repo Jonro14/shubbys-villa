@@ -1,4 +1,2 @@
-.tab-expenses .tab-icon { border-radius: 50%; }
-.tab-expenses .tab-icon::before { left: 4px; right: 4px; top: 5px; height: 2px; }
-.tab-expenses .tab-icon::after { left: 4px; right: 4px; top: 10px; height: 2px; }
+.card.expense { border-left: 6px solid var(--c-due); }
 .hrow.link { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; color: inherit; }
