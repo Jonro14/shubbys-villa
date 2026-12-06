@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump on EVERY change of any file in app/, or her phone keeps the old version.
-const CACHE_VERSION = 'v8';
+const CACHE_VERSION = 'v9';
 
 // All GitHub Pages sites of one account share the origin: only touch caches with this prefix.
 const PREFIX = 'shubbys-villa-';
@@ -39,6 +39,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  // The owner app (app/owner/) is a separate app with its own worker: never answer for it here.
+  if (new URL(request.url).pathname.includes('/owner/')) return;
   event.respondWith(caches.open(CACHE).then(async (cache) => {
     const hit = await cache.match(request, { ignoreSearch: true });
     if (hit) return hit;
