@@ -619,11 +619,29 @@ function backupIsOld() {
 
 // ---------------------------------------------------------------- navigation
 
+/** iPhone Safari slides the page up while the keyboard is open and sometimes does not slide it back: the header and the tab
+ *  bar then sit in the wrong place. With no field in use and the page visibly shifted, move the scroll off and on so that
+ *  Safari recalculates (the position is kept). */
+let straightenTimer = 0;
+function straightenSoon() {
+  clearTimeout(straightenTimer);
+  straightenTimer = setTimeout(() => {
+    const vv = window.visualViewport;
+    if (!vv || vv.scale > 1.01 || document.activeElement?.matches('input, textarea, select')) return;
+    if (Math.abs(vv.offsetTop) < 2 && window.innerHeight - vv.height < 2) return;       // nothing is shifted
+    const y = window.scrollY;
+    window.scrollTo(0, 0);
+    window.scrollTo(0, y);
+  }, 120);
+}
+
 function go(screen) {
+  document.activeElement?.blur?.();       // a field that disappears with the keyboard open leaves the page shifted on iPhone
   if (state.screen.name === 'list') state.listScroll = window.scrollY;
   state.screen = screen;
   render();
   window.scrollTo(0, screen.name === 'list' ? state.listScroll : 0);
+  straightenSoon();
 }
 
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
@@ -1731,6 +1749,7 @@ function showVersion(worker) {
 function onResume() {
   if (document.visibilityState !== 'visible') return;
   navigator.serviceWorker?.getRegistration().then((reg) => reg?.update()).catch(() => {});
+  straightenSoon();
   syncNow();
   if (state.today === todayStr()) return;
   state.today = todayStr();
@@ -1747,6 +1766,9 @@ async function start() {
   render();
   navigator.storage?.persist?.().catch(() => {});
   document.addEventListener('visibilitychange', onResume);
+  document.addEventListener('focusout', straightenSoon);
+  window.visualViewport?.addEventListener('resize', straightenSoon);
+  window.visualViewport?.addEventListener('scroll', straightenSoon);
   startSync();
 }
 
