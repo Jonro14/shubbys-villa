@@ -619,13 +619,6 @@
     }
   }
 
-  /** Inside a booking box (Calendar and List): one line per expense of the booking; tap one to edit it. */
-  function cardLines(b) {
-    const list = expensesOf(b.id);
-    return list.length ? h('div', { class: 'exp-lines' }, list.map((e) => h('button', { type: 'button', class: 'exp-line', onclick: () => openExpense(e) },
-      h('span', { class: 'exp-what' }, e.note ? `${e.category} · ${e.note}` : e.category), h('b', null, fullMoney(e.amount))))) : null;
-  }
-
   /** Expenses linked to no booking (or to one that was removed) on a day. */
   const independentOn = (day) => store.expenses.filter((e) => e.date === day && !findBooking(e.bookingId)).sort(byExpenseDate);
 
@@ -634,10 +627,11 @@
     const status = moneyStatus(b);
     const received = receivedOf(b);
     const spent = sum(expensesOf(b.id));
-    const parts = [status && status.cls !== 'paid' ? badge(b) : null,
-      received > 0 ? h('span', { class: 'badge paid' }, shortMoney(received)) : null,
-      spent > 0 ? h('span', { class: 'badge spent' }, shortMoney(spent)) : null].filter(Boolean);
-    return parts.length ? h('span', { class: 'card-badges' }, parts) : null;
+    const money = [status && status.cls !== 'paid' ? badge(b) : null,
+      received > 0 ? h('span', { class: 'badge paid' }, shortMoney(received)) : null].filter(Boolean);
+    const rows = [money.length ? h('span', { class: 'badge-row' }, money) : null,
+      spent > 0 ? h('span', { class: 'badge-row' }, h('span', { class: 'badge spent' }, shortMoney(spent))) : null].filter(Boolean);
+    return rows.length ? h('span', { class: 'card-badges' }, rows) : null;      // due + received on one line, expenses below
   }
 
   /** The List: expenses that belong to no booking, among the bookings by date. `when` = 'coming' | 'past'. */
@@ -682,14 +676,16 @@
     // Under the calendar only the independent expenses of the day, with their total; a booking's expenses are in its box (cardBadges).
     dayDetails: (day) => {
       const list = independentOn(day);
-      return list.length ? [h('h3', { class: 'part exp-head' }, 'Expenses of the day', h('span', { class: 'exp-total' }, fullMoney(sum(list)))),
-        list.map((e) => expenseCard(e))] : null;
+      // one compact box: title and total, then one tappable line per expense
+      return list.length ? h('section', { class: 'exp-box' },
+        h('div', { class: 'exp-head' }, h('h3', null, 'Expenses of the day'), h('span', { class: 'exp-total' }, fullMoney(sum(list)))),
+        list.map((e) => h('button', { type: 'button', class: 'exp-line', onclick: () => openExpense(e) },
+          h('span', { class: 'exp-what' }, e.note ? `${e.category} · ${e.note}` : e.category), h('b', null, fullMoney(e.amount))))) : null;
     },
     // Left corner: an independent expense on this day. Right corner: the day is inside a booking that has expenses.
     dayMark: (day) => [independentOn(day).length ? h('i', { class: 'exp-mark left', 'aria-hidden': 'true' }) : null,
       bookingsOn(day).some((b) => expensesOf(b.id).length) ? h('i', { class: 'exp-mark right', 'aria-hidden': 'true' }) : null],
     cardBadges,
-    cardLines,
     init,
     detail,
     charts,

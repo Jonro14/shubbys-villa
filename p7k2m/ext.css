@@ -12,14 +12,16 @@
 .chips .btn { width: auto; min-height: 46px; margin: 0; padding: 6px 16px; font-size: 16px; }
 .chips .filter.active { background: var(--soft); border-color: var(--accent); color: var(--accent); }
 .exp-mark.left { right: auto; left: 3px; border-left: 0; border-right: 11px solid transparent; }
-.card-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
+.card-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }
+.badge-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .card-badges .badge { margin-left: 0; }
+.badge.due { background: var(--warn-bg); color: var(--warn); }
 .badge.spent { background: var(--due-bg); color: var(--due); }
+.exp-box { margin-top: 20px; padding: 10px 14px 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .exp-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.exp-head h3 { margin: 0; font-size: 19px; color: var(--accent); }
 .exp-total { color: var(--due); font-weight: 700; }
-.card-group { margin-top: 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); overflow: hidden; }
-.card-group > .card { margin: 0; border: 0; border-radius: 0; background: none; }
-.exp-lines { padding: 0 14px 10px; border-top: 1px dashed var(--line); }
-.exp-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; margin-top: 6px; padding: 6px 0 6px 10px; border: 0; border-left: 4px solid var(--c-due); background: none; color: var(--text); font: inherit; font-size: 16px; text-align: left; }
+.exp-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 6px 0 6px 10px; border: 0; border-top: 1px solid var(--line); border-left: 4px solid var(--c-due); background: none; color: var(--text); font: inherit; font-size: 16px; text-align: left; }
+.exp-head + .exp-line { margin-top: 6px; }
 .exp-what { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
 .exp-line b { flex: none; color: var(--due); }
