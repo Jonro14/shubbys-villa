@@ -622,16 +622,19 @@
   /** Expenses linked to no booking (or to one that was removed) on a day. */
   const independentOn = (day) => store.expenses.filter((e) => e.date === day && !findBooking(e.bookingId)).sort(byExpenseDate);
 
-  /** The right side of a booking box (Calendar and List): money received in green, expenses in red. What is still due keeps its own badge. */
-  function cardBadges(b) {
+  /** Next to the name in a booking box (Calendar and List): what is still due (yellow) and the money received (green). */
+  function cardTop(b) {
     const status = moneyStatus(b);
     const received = receivedOf(b);
-    const spent = sum(expensesOf(b.id));
-    const money = [status && status.cls !== 'paid' ? badge(b) : null,
+    const parts = [status && status.cls !== 'paid' ? badge(b) : null,
       received > 0 ? h('span', { class: 'badge paid' }, shortMoney(received)) : null].filter(Boolean);
-    const rows = [money.length ? h('span', { class: 'badge-row' }, money) : null,
-      spent > 0 ? h('span', { class: 'badge-row' }, h('span', { class: 'badge spent' }, shortMoney(spent))) : null].filter(Boolean);
-    return rows.length ? h('span', { class: 'card-badges' }, rows) : null;      // due + received on one line, expenses below
+    return parts.length ? h('span', { class: 'badge-row' }, parts) : null;
+  }
+
+  /** In the lower row of a booking box: the red box with the booking's expenses (the villa's own badge is shown by cardTop). */
+  function cardBadges(b) {
+    const spent = sum(expensesOf(b.id));
+    return spent > 0 ? h('span', { class: 'badge spent' }, shortMoney(spent)) : null;
   }
 
   /** The List: expenses that belong to no booking, among the bookings by date. `when` = 'coming' | 'past'. */
@@ -685,6 +688,7 @@
     // Left corner: an independent expense on this day. Right corner: the day is inside a booking that has expenses.
     dayMark: (day) => [independentOn(day).length ? h('i', { class: 'exp-mark left', 'aria-hidden': 'true' }) : null,
       bookingsOn(day).some((b) => expensesOf(b.id).length) ? h('i', { class: 'exp-mark right', 'aria-hidden': 'true' }) : null],
+    cardTop,
     cardBadges,
     init,
     detail,
