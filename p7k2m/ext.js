@@ -619,6 +619,20 @@
     }
   }
 
+  /** Expenses linked to no booking (or to one that was removed) on a day. */
+  const independentOn = (day) => store.expenses.filter((e) => e.date === day && !findBooking(e.bookingId)).sort(byExpenseDate);
+
+  /** The right side of a booking box (Calendar and List): money received in green, expenses in red. What is still due keeps its own badge. */
+  function cardBadges(b) {
+    const status = moneyStatus(b);
+    const received = receivedOf(b);
+    const spent = sum(expensesOf(b.id));
+    const parts = [status && status.cls !== 'paid' ? badge(b) : null,
+      received > 0 ? h('span', { class: 'badge paid' }, shortMoney(received)) : null,
+      spent > 0 ? h('span', { class: 'badge spent' }, shortMoney(spent)) : null].filter(Boolean);
+    return parts.length ? h('span', { class: 'card-badges' }, parts) : null;
+  }
+
   /** The List: expenses that belong to no booking, among the bookings by date. `when` = 'coming' | 'past'. */
   const listExtras = (when) => store.expenses.filter((e) => !findBooking(e.bookingId) && (e.date < state.today) === (when === 'past'))
     .map((e) => ({ date: e.date, node: expenseCard(e) }));
@@ -658,11 +672,16 @@
       return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Profit', chartMoney(received - spent)),
         tile('Margin', received > 0 ? Math.round((received - spent) / received * 100) + '%' : '–'));
     },
+    // Under the calendar only the independent expenses of the day, with their total; a booking's expenses are in its box (cardBadges).
     dayDetails: (day) => {
-      const list = datedExpenses().filter((e) => e.date === day).sort(byExpenseDate);
-      return list.length ? [h('h3', { class: 'part' }, 'Expenses this day'), list.map((e) => expenseCard(e))] : null;
+      const list = independentOn(day);
+      return list.length ? [h('h3', { class: 'part exp-head' }, 'Expenses of the day', h('span', { class: 'exp-total' }, fullMoney(sum(list)))),
+        list.map((e) => expenseCard(e))] : null;
     },
-    dayMark: (day) => (datedExpenses().some((e) => e.date === day) ? h('i', { class: 'exp-mark', 'aria-hidden': 'true' }) : null),
+    // Left corner: an independent expense on this day. Right corner: the day is inside a booking that has expenses.
+    dayMark: (day) => [independentOn(day).length ? h('i', { class: 'exp-mark left', 'aria-hidden': 'true' }) : null,
+      bookingsOn(day).some((b) => expensesOf(b.id).length) ? h('i', { class: 'exp-mark right', 'aria-hidden': 'true' }) : null],
+    cardBadges,
     init,
     detail,
     charts,

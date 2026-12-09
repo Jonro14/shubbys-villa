@@ -11,3 +11,9 @@
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
 .chips .btn { width: auto; min-height: 46px; margin: 0; padding: 6px 16px; font-size: 16px; }
 .chips .filter.active { background: var(--soft); border-color: var(--accent); color: var(--accent); }
+.exp-mark.left { right: auto; left: 3px; border-left: 0; border-right: 11px solid transparent; }
+.card-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
+.card-badges .badge { margin-left: 0; }
+.badge.spent { background: var(--due-bg); color: var(--due); }
+.exp-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.exp-total { color: var(--due); font-weight: 700; }

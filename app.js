@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, onAdd, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark, dayDetails, overall) before this file. This page defines none, so nothing below changes for it.
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark, dayDetails, overall, cardBadges) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 1;                // bump + add a migration when the record changes
@@ -727,7 +727,7 @@ function card(b) {
   },
   h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, rangeLabel(b)), serviceTag(b.service)),
   h('span', { class: 'card-name' }, b.clientName || '(no name)'),
-  h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), badge(b)));
+  h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), ext.cardBadges ? ext.cardBadges(b) : badge(b)));
 }
 
 // ---------------------------------------------------------------- list screen
