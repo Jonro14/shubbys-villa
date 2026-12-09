@@ -619,6 +619,13 @@
     }
   }
 
+  /** Inside a booking box (Calendar and List): one line per expense of the booking; tap one to edit it. */
+  function cardLines(b) {
+    const list = expensesOf(b.id);
+    return list.length ? h('div', { class: 'exp-lines' }, list.map((e) => h('button', { type: 'button', class: 'exp-line', onclick: () => openExpense(e) },
+      h('span', { class: 'exp-what' }, e.note ? `${e.category} · ${e.note}` : e.category), h('b', null, fullMoney(e.amount))))) : null;
+  }
+
   /** Expenses linked to no booking (or to one that was removed) on a day. */
   const independentOn = (day) => store.expenses.filter((e) => e.date === day && !findBooking(e.bookingId)).sort(byExpenseDate);
 
@@ -682,6 +689,7 @@
     dayMark: (day) => [independentOn(day).length ? h('i', { class: 'exp-mark left', 'aria-hidden': 'true' }) : null,
       bookingsOn(day).some((b) => expensesOf(b.id).length) ? h('i', { class: 'exp-mark right', 'aria-hidden': 'true' }) : null],
     cardBadges,
+    cardLines,
     init,
     detail,
     charts,
