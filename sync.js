@@ -248,9 +248,16 @@ function syncNow() {
     try {
       do {
         syncWanted = false;
-        cloudState.status = await syncOnce();
-        cloudState.checked = new Date();
-        await ext.afterSync?.();
+        let failure = null;
+        try {
+          cloudState.status = await syncOnce();
+          cloudState.checked = new Date();
+        } catch (e) {
+          failure = e;
+        }
+        // The extra data goes its own way: a failed bookings run must not stop it (no use without sign-in or internet).
+        if (!failure?.signIn && !failure?.offline) await ext.afterSync?.();
+        if (failure) throw failure;
       } while (syncWanted);
     } catch (e) {
       cloudState.status = e.signIn ? 'signin' : e.offline ? 'offline' : 'error';
