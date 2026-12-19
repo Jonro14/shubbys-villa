@@ -586,20 +586,36 @@
       button('Add an expense for this booking', () => openExpense(null, b.id, b.startDate.slice(0, 7)), 'secondary'));
   }
 
+  /** The second bar of the villa's Money chart: what was spent in each month. */
+  function moneySide() {
+    const all = datedExpenses();
+    return { name: 'Spent', cls: 'bar-spent', of: (r) => sum(all.filter((e) => e.date.startsWith(r.month))) };
+  }
+
   /** Cards of the Charts tab. `months` = the months of the view, `stats` = the villa's numbers for them. */
   function charts({ stats, chosen, span }) {
     const all = datedExpenses();                  // an expense of a booking counts in the month the booking starts
-    const rows = stats.rows.map((r) => ({ ...r, spent: sum(all.filter((e) => e.date.startsWith(r.month))) }));
+    // The profit of a month: what was received, minus its bookings' expenses, minus its monthly expenses.
+    const rows = stats.rows.map((r) => {
+      const inMonth = all.filter((e) => e.date.startsWith(r.month));
+      const monthly = sum(inMonth.filter(isMonthly));
+      const booking = sum(inMonth) - monthly;
+      return { ...r, booking, monthly, real: r.received - booking - monthly };
+    });
     const shown = chosen ? rows.filter((r) => r.month === chosen.month) : rows;
     const inView = all.filter((e) => shown.some((r) => e.date.startsWith(r.month)));
-    const spent = sum(inView);
-    const received = shown.reduce((n, r) => n + r.received, 0);
+    const total = (key) => shown.reduce((n, r) => n + r[key], 0);
+    const real = total('real');
     const legend = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
 
+    // One bar per month, as tall as the money received, split into what is left and the two kinds of expense.
     const profitChart = barChart({
-      rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.spent, r.received))), 100000), fmt: chartMoney, grouped: true,
-      parts: (r) => [[r.received, 'bar-paid'], [r.spent, 'bar-due']],
-      label: (r) => `${monthName(r.month)}: received ${fullMoney(r.received)}, spent ${fullMoney(r.spent)}`, caption: 'Received and spent per month',
+      rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.booking + r.monthly, r.received))), 100000), fmt: chartMoney,
+      parts: (r) => [[Math.max(0, r.real), 'bar-real'], [r.booking, 'bar-exp-book'], [r.monthly, 'bar-exp-month']],
+      note: (r) => ({ text: chartMoney(r.real), cls: r.real < 0 ? 'loss' : '' }),
+      label: (r) => `${monthName(r.month)}: raw profit ${fullMoney(r.received)}, booking expenses ${fullMoney(r.booking)}, `
+        + `monthly expenses ${fullMoney(r.monthly)}, real profit ${fullMoney(r.real)}`,
+      caption: 'Real profit per month',
     });
 
     // Expenses by category: one bar per month, a colour for each kind chosen (up to 3; Peace to start with).
@@ -625,12 +641,14 @@
     const kindTotals = picked.map((k) => sum(inView.filter((e) => e.category === k)));
 
     return [
-      chartCard('Profit', 'Money received minus expenses. Only you see this.',
+      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. Only you see this.',
         profitChart,
-        h('div', { class: 'legend' }, legend('bar-paid', 'Received'), legend('bar-due', 'Spent')),
+        h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-exp-book', 'Booking expenses'),
+          legend('bar-exp-month', 'Monthly expenses')),
         h('p', { class: 'part' }, span),
-        h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
-          tile('Profit', chartMoney(received - spent)))),
+        h('div', { class: 'totals' }, tile('Raw profit', chartMoney(total('received'))),
+          tile('Booking expenses', chartMoney(total('booking'))), tile('Monthly expenses', chartMoney(total('monthly')))),
+        h('p', { class: 'real-profit' + (real < 0 ? ' loss' : '') }, h('small', null, 'Real profit'), h('b', null, fullMoney(real)))),
       chartCard('Expenses by category', 'Choose the kinds to see together.',
         kinds.length ? [
           h('div', { class: 'chips' }, kinds.map((name) => button(name, () => toggle(name),
@@ -729,7 +747,7 @@
     afterSave,
     overall: ({ received }) => {                  // the Overall card of Charts: all expenses and the profit so far
       const spent = sum(store.expenses);
-      return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Profit', chartMoney(received - spent)),
+      return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Real profit', chartMoney(received - spent)),
         tile('Margin', received > 0 ? Math.round((received - spent) / received * 100) + '%' : '–'));
     },
     calTop,
@@ -741,6 +759,7 @@
     init,
     detail,
     charts,
+    moneySide,
     backup,
     banners: () => (expStatus.state === 'denied' ? h('div', { class: 'banner' },
       h('span', null, 'Your expenses are not shared with your other devices yet. Tell Jon.')) : backupIsOld() ? h('div', { class: 'banner' },

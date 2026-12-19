@@ -266,7 +266,6 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .badge { flex: none; margin-left: auto; }
 .badge.due { background: var(--due-bg); color: var(--due); }
 .badge.paid { background: var(--paid-bg); color: var(--paid); }
-.badge.unknown { background: var(--unknown-bg); color: var(--unknown); }
 
 .tag { color: #fff; background: #6b5e55; overflow-wrap: anywhere; }
 .svc-gathering { background: #8a5a14; }

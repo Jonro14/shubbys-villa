@@ -43,3 +43,19 @@
 .month-box .badge { margin-left: 0; }
 .badge.spent.none { background: var(--soft); color: var(--muted); }
 .month-box-go { flex: none; color: var(--muted); font-size: 22px; line-height: 1; }
+/* Charts: the spent bar of Money and the three parts of Profit. */
+:root { --c-spent: #4a5d8f; --c-exp-book: #d9822b; --c-exp-month: #7b4fa3; }
+@media (prefers-color-scheme: dark) { :root { --c-spent: #9db0e8; --c-exp-book: #f2a65a; --c-exp-month: #b794e0; } }
+.bar-spent { fill: var(--c-spent); }
+.bar-real { fill: var(--c-paid); }
+.bar-exp-book { fill: var(--c-exp-book); }
+.bar-exp-month { fill: var(--c-exp-month); }
+.legend i.key-box.bar-spent { background: var(--c-spent); }
+.legend i.key-box.bar-real { background: var(--c-paid); }
+.legend i.key-box.bar-exp-book { background: var(--c-exp-book); }
+.legend i.key-box.bar-exp-month { background: var(--c-exp-month); }
+.chart .val.loss { fill: var(--due); }
+.real-profit { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--paid-bg); color: var(--paid); }
+.real-profit small { font-size: 15px; font-weight: 700; }
+.real-profit b { font-size: 26px; }
+.real-profit.loss { background: var(--due-bg); color: var(--due); }

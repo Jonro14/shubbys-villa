@@ -176,7 +176,6 @@ const dueOf = (b) => (b.price > 0 ? Math.max(0, b.price - (b.advance || 0)) : 0)
 /** {cls, text} for the badge, or null when there is no price (e.g. blocked days). */
 function moneyStatus(b) {
   if (!(b.price > 0)) return null;
-  if (b.advance === null) return { cls: 'unknown', text: 'Advance not recorded' };
   const due = dueOf(b);
   return due > 0 ? { cls: 'due', text: 'Due ' + shortMoney(due) } : { cls: 'paid', text: 'Paid' };
 }
@@ -1059,8 +1058,10 @@ function svg(tag, attrs, ...children) {
 }
 
 /** One column per month (tap it to choose the month). `parts(row)` = [[value, class], ...]: stacked from the bottom up,
- * or side by side when `grouped` (then values are written only on the chosen month, and only in the 6 month view). */
-function barChart({ rows, max, fmt, parts, label, caption, grouped }) {
+ * or side by side when `grouped` (then values are written only on the chosen month, and only in the 6 month view).
+ * `beside(row)` adds a second stack next to the first (the number written is the first one's). `note(row)` = {text, cls}
+ * replaces the number written over a column. */
+function barChart({ rows, max, fmt, parts, label, caption, grouped, beside, note }) {
   const [W, H, L, R, T, B] = [340, 190, 40, 4, 22, 28];
   const slot = (W - L - R) / rows.length;
   const barW = Math.min(slot * 0.6, 44);
@@ -1083,15 +1084,26 @@ function barChart({ rows, max, fmt, parts, label, caption, grouped }) {
         if (picked && rows.length <= 6) bars.push(valueText(x + w / 2, y(value), value));
       });
     } else {
-      let base = 0;
-      for (const [value, cls] of list) {
-        if (value > 0) bars.push(svg('rect', { class: cls, x: cx - barW / 2, y: y(base + value), width: barW,
-          height: Math.max(1, y(base) - y(base + value)) }));
-        base += value;
+      const stack = (items, x, width) => {
+        let base = 0;
+        for (const [value, cls] of items) {
+          if (value > 0) bars.push(svg('rect', { class: cls, x, y: y(base + value), width,
+            height: Math.max(1, y(base) - y(base + value)) }));
+          base += value;
+        }
+        return base;
+      };
+      const w = beside ? Math.min(slot * 0.4, 20) : barW;
+      const x = beside ? cx - w : cx - w / 2;
+      const top = stack(list, x, w);
+      const other = beside ? stack(beside(row), cx, w) : 0;
+      if (rows.length <= 6 || picked) {
+        const own = note && (top > 0 || other > 0) ? note(row) : null;
+        if (own) bars.push(svg('text', { class: 'val ' + own.cls, x: cx, y: Math.max(y(top) - 5, 12), 'text-anchor': 'middle' }, own.text));
+        else if (top > 0) bars.push(valueText(x + w / 2, y(top), top));
       }
-      if (base > 0 && (rows.length <= 6 || picked)) bars.push(valueText(cx, y(base), base));
     }
-    const empty = !list.some(([value]) => value > 0);
+    const empty = ![...list, ...(beside ? beside(row) : [])].some(([value]) => value > 0);
     nodes.push(svg('g', {
       class: 'col' + (row.coming ? ' coming' : '') + (picked ? ' picked' : ''),
       role: 'button',
@@ -1214,12 +1226,15 @@ function chartsScreen() {
   const atStart = state.chartSpan === 6 && startIdx === 0;
   const atEnd = state.chartSpan === 6 && startIdx + months.length >= active.length;
 
+  const side = ext.moneySide?.();               // { name, cls, of(row) }: a second bar next to each month's money
   const moneyChart = barChart({
     rows: stats.rows,
-    max: niceMax(Math.max(0, ...stats.rows.map((r) => r.price)), 100000),
+    max: niceMax(Math.max(0, ...stats.rows.map((r) => Math.max(r.price, side ? side.of(r) : 0))), 100000),
     fmt: chartMoney,
     parts: (r) => [[r.received, 'bar-paid'], [r.due, 'bar-due']],
-    label: (r) => `${monthName(r.month)}: booked ${fullMoney(r.price)}, received ${fullMoney(r.received)}, due ${fullMoney(r.due)}`,
+    beside: side && ((r) => [[side.of(r), side.cls]]),
+    label: (r) => `${monthName(r.month)}: booked ${fullMoney(r.price)}, received ${fullMoney(r.received)}, due ${fullMoney(r.due)}`
+      + (side ? `, ${side.name.toLowerCase()} ${fullMoney(side.of(r))}` : ''),
     caption: 'Money per month',
   });
   // Occupancy: ONE bar per month, never above 100%: each day counts once, as a sleep-over night only, a day booking only, or both.
@@ -1301,12 +1316,13 @@ function chartsScreen() {
       button('›', () => move(state.chartSpan), 'round', { 'aria-label': 'Later months', disabled: atEnd })),
     moved ? button('Go to now', () => { state.chartStart = ''; state.chartShift = 0; state.chartMonth = null; render(); }, 'quiet') : null,
 
-    chartCard('Money', 'TZS per month. Advance not recorded counts as still due.',
+    chartCard('Money', 'TZS per month. With no advance written, everything counts as still due.',
       moneyChart,
-      h('div', { class: 'legend' }, key('bar-paid', 'Received'), key('bar-due', 'Still due')),
+      h('div', { class: 'legend' }, key('bar-paid', 'Received'), key('bar-due', 'Still due'), side ? key(side.cls, side.name) : null),
       h('p', { class: 'part' }, span),
       h('div', { class: 'totals' }, tile('Booked', chartMoney(sum('price'))), tile('Received', chartMoney(sum('received'))),
-        tile('Still due', chartMoney(sum('due')))),
+        tile('Still due', chartMoney(sum('due'))),
+        side ? tile(side.name, chartMoney(rows.reduce((n, r) => n + side.of(r), 0))) : null),
       hint),
 
     ext.charts?.({ months, stats, chosen, span, key }),
@@ -1389,7 +1405,7 @@ function detailScreen() {
   const back = state.screen.from || 'list';
   if (!b) return [header('Booking', () => go({ name: back }))];
   const priced = b.price !== null;
-  const advance = b.advance === null ? (priced ? 'Not recorded' : '') : fullMoney(b.advance);
+  const advance = b.advance === null ? (priced ? fullMoney(0) : '') : fullMoney(b.advance);   // nothing written = nothing paid
   return [header('Booking', () => go({ name: back })), h('main', { class: 'detail' },
     h('h2', { class: 'name' }, b.clientName || '(no name)'),
     h('div', { class: 'tags' }, serviceTag(b.service), badge(b)),
