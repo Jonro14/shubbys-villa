@@ -1222,15 +1222,25 @@ function chartsScreen() {
     label: (r) => `${monthName(r.month)}: booked ${fullMoney(r.price)}, received ${fullMoney(r.received)}, due ${fullMoney(r.due)}`,
     caption: 'Money per month',
   });
+  // Occupancy: ONE bar per month, never above 100%: each day counts once, as a sleep-over night only, a day booking only, or both.
+  const occupancy = (r) => {
+    const both = [...r.days].filter((day) => r.nights.has(day)).length;
+    return { nightsOnly: r.nights.size - both, both, daysOnly: r.days.size - both };
+  };
   const nightsChart = barChart({
     rows: stats.rows,
-    max: niceMax(Math.max(0, ...stats.rows.map((r) => Math.max(r.nights.size, r.days.size) / r.length)), 1),
+    max: Math.min(1, niceMax(Math.max(0, ...stats.rows.map((r) => new Set([...r.nights, ...r.days]).size / r.length)), 1)),
     fmt: (v) => Math.round(v * 100) + '%',
-    parts: (r) => [[r.nights.size / r.length, 'bar-nights'], [r.days.size / r.length, 'bar-days']],
-    grouped: true,
-    label: (r) => `${monthName(r.month)}: ${count(r.nights.size, 'sleep-over night')} of ${r.length}, `
-      + `${count(r.days.size, 'day')} with a day booking`,
-    caption: 'Sleep-over nights and day bookings per month',
+    parts: (r) => {
+      const o = occupancy(r);
+      return [[o.nightsOnly / r.length, 'bar-nights'], [o.both / r.length, 'bar-both'], [o.daysOnly / r.length, 'bar-days']];
+    },
+    label: (r) => {
+      const o = occupancy(r);
+      return `${monthName(r.month)}, ${r.length} days: ${count(o.nightsOnly, 'night')} with only a sleep-over, `
+        + `${count(o.daysOnly, 'day')} with only a day booking, ${count(o.both, 'day')} with both`;
+    },
+    caption: 'Occupancy per month',
   });
   const key = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
   const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.'
@@ -1301,9 +1311,9 @@ function chartsScreen() {
 
     ext.charts?.({ months, stats, chosen, span, key }),
 
-    chartCard('Occupancy', 'Share of each month: nights with guests sleeping over, and days with a day booking.',
+    chartCard('Occupancy', 'Share of each month that was booked: nights with guests sleeping over, days with a day booking, and days with both.',
       nightsChart,
-      h('div', { class: 'legend' }, key('bar-nights', 'Sleep-over nights'), key('bar-days', 'Day bookings')),
+      h('div', { class: 'legend' }, key('bar-nights', 'Sleep-over nights'), key('bar-both', 'Both'), key('bar-days', 'Day bookings')),
       h('p', { class: 'part' }, span),
       h('div', { class: 'totals' }, tile('Nights', `${nights} of ${total}`),
         tile('Day bookings', count(dayBookings, 'day')),

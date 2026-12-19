@@ -12,7 +12,7 @@
   const MIGRATIONS = {};                                 // { 1: (expense) => expenseInVersion2 }
   const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', 'Other'];
   const BACKUP_DAYS = 30;
-  const MAX_KINDS = 3;                                   // kinds of expense drawn together in Charts
+  const KIND_COLOURS = 8;                                // colours for the kinds in Charts (bar-cat0..7), then they repeat
   const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
   // One-time tidy (user, 2026-12-19): her December 2026 expenses typed as "expenses of the day" all belong to bookings. Each
   // expense of that month that is linked to no booking and was last changed before this version was published is linked to
@@ -467,14 +467,31 @@
 
   // ---------------------------------------------------------------- add / edit form
 
-  /** `month` = the month a new monthly expense belongs to (it has no day of its own). */
+  /** `month` = the month a new monthly expense belongs to (it has no day of its own). An expense of a booking gets the
+   *  question "For which booking?"; a monthly one only "Month" (decision 61). */
   function openExpense(expense, bookingId = '', month = state.today.slice(0, 7)) {
     draft = expense ? { ...expense, amountText: String(expense.amount), newCategory: '', month: dated(expense).date.slice(0, 7) }
       : { id: '', date: '', amountText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId, month };
+    draft.forBooking = Boolean(findBooking(draft.bookingId));
     go({ name: 'expenseForm', back: state.screen });          // where to go back to: the booking page or the month's page
   }
 
-  const backTarget = () => state.screen.back || { name: 'calendar' };
+  /** Back to where the form was opened; a monthly expense moved to another month opens that month's page. */
+  const backTarget = () => {
+    const back = state.screen.back || { name: 'calendar' };
+    return back.name === 'monthExpenses' && draft && !findBooking(draft.bookingId) ? { ...back, month: draft.month } : back;
+  };
+
+  /** The months offered for a monthly expense: a year back and a year ahead (and its own month, if further). */
+  function monthOptions(current) {
+    const now = state.today.slice(0, 7);
+    const list = [];
+    for (let i = -12; i <= 12; i++) list.push(addMonths(now, i));
+    return unique([...list, current]).sort();
+  }
+
+  const monthSelect = (d) => h('select', { id: 'f-month', value: d.month, onchange: (e) => { d.month = e.target.value; } },
+    monthOptions(d.month).map((m) => h('option', { value: m }, monthName(m))));
 
   function field(label, control, extra) {
     return h('div', { class: 'field' }, h('label', null, label), control, extra);
@@ -503,8 +520,9 @@
         placeholder: 'e.g. 45000 or 45k', value: d.amountText, oninput: (e) => { d.amountText = e.target.value; } }),
       h('div', { class: 'error', id: 'e-amount' })),
       field('Category', select, newCategory),
-      field('For which booking?', bookingSelect, h('p', { class: 'muted' }, findBooking(d.bookingId)
-        ? 'It is counted on the day this booking starts.' : `It counts in ${monthName(d.month)}.`)),
+      d.forBooking ? field('For which booking?', bookingSelect, findBooking(d.bookingId)
+        ? h('p', { class: 'muted' }, 'It is counted on the day this booking starts.') : null) : null,
+      findBooking(d.bookingId) ? null : field('Month', monthSelect(d)),
       field('Note', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note, oninput: (e) => { d.note = e.target.value; } })),
       d.id ? button('Delete this expense', confirmDeleteExpense, 'danger-outline') : null),
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
@@ -589,9 +607,8 @@
       .filter((c) => c.total > 0).sort((a, b) => b.total - a.total).map((c) => c.name);
     let picked = (kindsPicked || [DEFAULT_KIND]).filter((k) => kinds.includes(k));
     if (!picked.length && kinds.length) picked = [kinds[0]];
-    const colours = ['bar-cat0', 'bar-cat1', 'bar-cat2'];
+    const colour = (i) => 'bar-cat' + (i % KIND_COLOURS);
     const toggle = (name) => {
-      if (!picked.includes(name) && picked.length >= MAX_KINDS) { toast(`Up to ${MAX_KINDS} kinds at a time. Tap one to remove it first.`); return; }
       const now = picked.includes(name) ? picked.filter((k) => k !== name) : [...picked, name];
       if (!now.length) { toast('Keep at least one kind.'); return; }
       kindsPicked = now;
@@ -601,7 +618,7 @@
     const kindRows = rows.map((r) => ({ ...r, kinds: picked.map((k) => kindIn(r.month, k)) }));
     const kindChart = barChart({
       rows: kindRows, max: niceMax(Math.max(0, ...kindRows.map((r) => r.kinds.reduce((n, v) => n + v, 0))), 100000), fmt: chartMoney,
-      parts: (r) => r.kinds.map((v, i) => [v, colours[i]]),
+      parts: (r) => r.kinds.map((v, i) => [v, colour(i)]),
       label: (r) => `${monthName(r.month)}: ${picked.map((k, i) => `${k} ${fullMoney(r.kinds[i])}`).join(', ')}`,
       caption: 'Expenses per month by kind',
     });
@@ -614,14 +631,14 @@
         h('p', { class: 'part' }, span),
         h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
           tile('Profit', chartMoney(received - spent)))),
-      chartCard('Expenses by category', `Choose up to ${MAX_KINDS} kinds to see together.`,
+      chartCard('Expenses by category', 'Choose the kinds to see together.',
         kinds.length ? [
           h('div', { class: 'chips' }, kinds.map((name) => button(name, () => toggle(name),
             'filter' + (picked.includes(name) ? ' active' : ''), { 'aria-pressed': String(picked.includes(name)) }))),
           kindChart,
-          h('div', { class: 'legend' }, picked.map((k, i) => legend(colours[i], k))),
+          h('div', { class: 'legend' }, picked.map((k, i) => legend(colour(i), k))),
           h('p', { class: 'part' }, span),
-          h('div', { class: 'totals' }, picked.map((k, i) => tile(k, chartMoney(kindTotals[i])))),
+          h('div', { class: 'totals kinds' }, picked.map((k, i) => tile(k, chartMoney(kindTotals[i])))),
           picked.length > 1 ? h('p', { class: 'chart-note' }, `Together: ${chartMoney(kindTotals.reduce((n, v) => n + v, 0))}`) : null]
           : h('p', { class: 'chart-note' }, 'No expenses yet.')),
     ];

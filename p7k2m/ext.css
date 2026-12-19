@@ -1,13 +1,26 @@
 .card.expense { border-left: 6px solid var(--c-due); }
 .exp-mark { position: absolute; top: 3px; right: 3px; width: 0; height: 0; border-top: 11px solid var(--c-due); border-left: 11px solid transparent; }
-:root { --c-cat0: #7b4fa3; --c-cat1: #d9a21b; --c-cat2: #2a9d9d; }
-@media (prefers-color-scheme: dark) { :root { --c-cat0: #b794e0; --c-cat1: #f0c04a; --c-cat2: #5fd0cf; } }
+/* Kinds of expense in Charts: 8 colours (bar-cat0..7), they repeat after that. */
+:root { --c-cat0: #7b4fa3; --c-cat1: #d9a21b; --c-cat2: #2a9d9d; --c-cat3: #c2185b; --c-cat4: #4c8c2b; --c-cat5: #3d6fb6; --c-cat6: #8d5a3b; --c-cat7: #6b7280; }
+@media (prefers-color-scheme: dark) { :root { --c-cat0: #b794e0; --c-cat1: #f0c04a; --c-cat2: #5fd0cf; --c-cat3: #f06fa4; --c-cat4: #8fd16a; --c-cat5: #7fb0f0; --c-cat6: #d39b78; --c-cat7: #a3aab5; } }
 .bar-cat0 { fill: var(--c-cat0); }
 .bar-cat1 { fill: var(--c-cat1); }
 .bar-cat2 { fill: var(--c-cat2); }
+.bar-cat3 { fill: var(--c-cat3); }
+.bar-cat4 { fill: var(--c-cat4); }
+.bar-cat5 { fill: var(--c-cat5); }
+.bar-cat6 { fill: var(--c-cat6); }
+.bar-cat7 { fill: var(--c-cat7); }
 .legend i.key-box.bar-cat0 { background: var(--c-cat0); }
 .legend i.key-box.bar-cat1 { background: var(--c-cat1); }
 .legend i.key-box.bar-cat2 { background: var(--c-cat2); }
+.legend i.key-box.bar-cat3 { background: var(--c-cat3); }
+.legend i.key-box.bar-cat4 { background: var(--c-cat4); }
+.legend i.key-box.bar-cat5 { background: var(--c-cat5); }
+.legend i.key-box.bar-cat6 { background: var(--c-cat6); }
+.legend i.key-box.bar-cat7 { background: var(--c-cat7); }
+.totals.kinds { flex-wrap: wrap; }
+.totals.kinds span { flex: 1 1 28%; min-width: 0; overflow-wrap: anywhere; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
 .chips .btn { width: auto; min-height: 46px; margin: 0; padding: 6px 16px; font-size: 16px; }
 .chips .filter.active { background: var(--soft); border-color: var(--accent); color: var(--accent); }

@@ -16,6 +16,7 @@
   --warn-bg: #fff0cc;
   --warn: #6e4b00;
   --stay: #2f6fb0;
+  --both: #7a4a9c;               /* occupancy: a day with a sleep-over night AND a day booking */
   --airbnb: #e0447c;
   --c-paid: #2e8b57;
   --c-due: #d6453b;
@@ -41,6 +42,7 @@
     --warn-bg: #4a3a10;
     --warn: #ffdf8f;
     --stay: #6aa8ea;
+    --both: #c09ae0;
     --airbnb: #ff74a6;
     --c-paid: #5cc37a;
     --c-due: #ff8a80;
@@ -369,12 +371,14 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .bar-due { fill: var(--c-due); }
 .bar-nights { fill: var(--stay); }
 .bar-days { fill: var(--accent); }
+.bar-both { fill: var(--both); }
 .bar-zero { fill: var(--line); }
 .legend i.key-box { width: 12px; height: 12px; border-radius: 3px; }
 .legend i.key-box.bar-paid { background: var(--c-paid); }
 .legend i.key-box.bar-due { background: var(--c-due); }
 .legend i.key-box.bar-nights { background: var(--stay); }
 .legend i.key-box.bar-days { background: var(--accent); }
+.legend i.key-box.bar-both { background: var(--both); }
 .legend i.key-before { width: 3px; height: 14px; border-radius: 1px; background: var(--text); }
 
 .hrow { margin-top: 12px; }
