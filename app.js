@@ -8,8 +8,8 @@
 // ---------------------------------------------------------------- constants
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
-// Optional extension: another page may define window.villaExt (tabs, screens, onAdd, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, listExtras, dayMark, dayDetails, overall, cardTop, cardBadges) before this file. This page defines none, so nothing below changes for it.
+// Optional extension: another page may define window.villaExt (tabs, screens, formScreens, detail, charts, backup,
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, dayMark, calTop, overall, cardTop, cardBadges) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 1;                // bump + add a migration when the record changes
@@ -693,9 +693,7 @@ function addButton() {
     type: 'button',
     class: 'fab',
     'aria-label': 'Add booking',
-    onclick: () => {
-      if (!ext.onAdd?.(state.screen.name)) openForm(null, state.screen.name === 'calendar' ? state.calDay : '');
-    },
+    onclick: () => openForm(null, state.screen.name === 'calendar' ? state.calDay : ''),
   }, '+');
 }
 
@@ -753,19 +751,16 @@ function monthTotals(list) {
     cell('Remaining', sum(dueOf)));
 }
 
-/** Cards grouped by month. `all` = the bookings the month totals are made of. `extra` = [{ date, node }] of an extension,
- *  shown among the cards by date (`past` = newest first). */
-function monthGroups(list, all = list, extra = [], past = false) {
-  const months = unique([...list.map((b) => b.startDate.slice(0, 7)), ...extra.map((x) => x.date.slice(0, 7))]).sort();
+/** Cards grouped by month. `all` = the bookings the month totals are made of (`past` = newest first). */
+function monthGroups(list, all = list, past = false) {
+  const months = unique(list.map((b) => b.startDate.slice(0, 7))).sort();
   if (past) months.reverse();
   return months.map((month) => {
-    const items = [...list.filter((b) => b.startDate.startsWith(month)).map((b) => ({ date: b.startDate, node: card(b) })),
-      ...extra.filter((x) => x.date.startsWith(month))];
-    items.sort((a, b) => (past ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
     return h('section', { class: 'month' },
       h('h2', null, monthName(month)),
       monthTotals(all.filter((b) => b.startDate.startsWith(month))),
-      items.map((x) => x.node));
+      list.filter((b) => b.startDate.startsWith(month))
+        .sort((a, b) => (past ? b.startDate.localeCompare(a.startDate) : a.startDate.localeCompare(b.startDate))).map(card));
   });
 }
 
@@ -782,16 +777,12 @@ function listResults() {
   const past = all.filter(isPast).reverse();
   const both = f.moneyDue || f.search.trim() !== '';
   // A month total covers the whole month, except in "Money due": there it covers its section (old debts apart).
-  const filtered = f.moneyDue || f.service || f.paidTo || f.search.trim() !== '';
-  const section = (title, list, when = '') => {
-    const extra = filtered || !when ? [] : ext.listExtras?.(when) || [];
-    return list.length || extra.length
-      ? [title ? h('h3', { class: 'part' }, title) : null, monthGroups(list, f.moneyDue ? list : all, extra, when === 'past')] : null;
-  };
+  const section = (title, list, newestFirst = false) => (list.length
+    ? [title ? h('h3', { class: 'part' }, title) : null, monthGroups(list, f.moneyDue ? list : all, newestFirst)] : null);
   let parts;
   if (f.moneyDue) parts = [section('Past – not paid yet', past), section(past.length ? 'Coming up' : '', coming)];
   else if (both) parts = [section('', coming), section('Past', past)];
-  else parts = [section('', f.past ? past : coming, f.past ? 'past' : 'coming')];
+  else parts = [section('', f.past ? past : coming, f.past)];
   if (parts.flat(Infinity).some(Boolean)) return parts;
   let text = 'Nothing found.';
   if (!both && !f.service && !f.paidTo) text = f.past ? 'No past bookings.' : 'No upcoming bookings.';
@@ -947,6 +938,7 @@ function calendarScreen() {
       button('‹', () => showMonth(addMonths(month, -1)), 'round', { 'aria-label': 'Previous month' }),
       h('h2', null, monthName(month)),
       button('›', () => showMonth(addMonths(month, 1)), 'round', { 'aria-label': 'Next month' })),
+    ext.calTop?.(month),
     h('div', { class: 'cal-grid' },
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', { class: 'weekday' }, d)),
       cells),
@@ -954,8 +946,7 @@ function calendarScreen() {
     month === state.today.slice(0, 7) ? null : button('Go to today', () => showMonth(state.today.slice(0, 7)), 'quiet'),
     state.bookings.length ? null : h('div', { class: 'empty' }, h('p', null, 'No bookings yet.'),
       button('Import backup', pickBackupFile, 'secondary')),
-    dayBookings(state.calDay),
-    ext.dayDetails?.(state.calDay))];
+    dayBookings(state.calDay))];
 }
 
 // ---------------------------------------------------------------- charts screen

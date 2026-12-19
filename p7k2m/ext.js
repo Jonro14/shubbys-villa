@@ -14,6 +14,11 @@
   const BACKUP_DAYS = 30;
   const MAX_KINDS = 3;                                   // kinds of expense drawn together in Charts
   const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
+  // One-time tidy (user, 2026-12-19): her December 2026 expenses typed as "expenses of the day" all belong to bookings. Each
+  // expense of that month that is linked to no booking and was last changed before this version was published is linked to
+  // the booking of its day (bookingForDay). Anything changed later is her choice and is never touched.
+  const RELINK_MONTH = '2026-12';
+  const RELINK_BEFORE = '2026-12-19T12:22:00Z';   // the moment this version was published
 
   const store = { expenses: [], meta: { customCategories: [], lastBackup: null, expSync: { cursor: null, known: {} }, expDeleted: {} },
     db: null, broken: false };
@@ -60,6 +65,9 @@
 
   const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.map((e) => e.category)]);
   const expensesOf = (bookingId) => store.expenses.filter((e) => e.bookingId === bookingId).sort(byExpenseDate);
+  /** A monthly expense belongs to no booking (or to one that was removed); it counts in the month of its date. */
+  const isMonthly = (e) => !findBooking(e.bookingId);
+  const monthlyOf = (month) => store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(month)).sort(byExpenseDate);
   const bookingLabel = (b) => `${rangeLabel(b)} · ${b.clientName || b.service}`;
   /** Money received from a booking: the advance, at most the price. */
   const receivedOf = (b) => Math.min(b.advance || 0, b.price > 0 ? b.price : 0);
@@ -279,6 +287,7 @@
       const entries = await readExpenseDocs(fullReadDone ? sync.cursor : null);
       fullReadDone = true;
       let changed = await applyRemoteExpenses(entries);
+      changed = await relinkOldMonthly() || changed;
       const newer = entries.some((e) => e.newer);
       if (!newer) sync.cursor = newestChange(sync.cursor, entries);
       try {
@@ -293,6 +302,41 @@
       expStatus.state = e.offline ? 'offline' : (e.status === 403 || e.code === 'PERMISSION_DENIED') ? 'denied' : 'error';
       if (!e.offline) console.warn('Expenses not shared', e.message);
     }
+  }
+
+  // ---------------------------------------------------------------- the December 2026 tidy (RELINK_MONTH)
+
+  const daysFrom = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 86400000);
+
+  /** The booking of a day: the one that starts that day, else the stay whose nights include it, else the stay whose guests left
+   *  that morning, else the nearest one in time (the earlier one if equally near). The same rule as her past expenses. */
+  function bookingForDay(day) {
+    const all = [...state.bookings].sort(byDate);
+    const found = all.find((b) => b.startDate === day) || all.find((b) => b.startDate <= day && day <= endOf(b))
+      || all.find((b) => isStay(b) && leaveDay(b) === day);
+    if (found) return found;
+    let best = null;
+    let bestGap = Infinity;
+    for (const b of all) {             // earlier bookings come first, so they win a tie
+      const gap = b.startDate > day ? daysFrom(day, b.startDate) : daysFrom(isStay(b) ? leaveDay(b) : endOf(b), day);
+      if (gap < bestGap) { best = b; bestGap = gap; }
+    }
+    return best;
+  }
+
+  /** Links the old December expenses to their bookings (see RELINK_MONTH). Every device does the same, so they agree. */
+  async function relinkOldMonthly() {
+    const cutoff = Date.parse(RELINK_BEFORE);
+    const old = store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(RELINK_MONTH) && Date.parse(e.updatedAt) < cutoff);
+    let moved = 0;
+    for (const e of old) {
+      const b = bookingForDay(e.date);
+      if (!b) continue;
+      await saveExpense({ ...e, bookingId: b.id, updatedAt: new Date().toISOString() });
+      moved++;
+    }
+    if (moved) toast(`${count(moved, 'December expense')} moved to their bookings`);
+    return moved > 0;
   }
 
   function sharingText() {
@@ -316,7 +360,7 @@
   function csvText() {
     const rows = datedExpenses().sort(byExpenseDate).map((e) => {
       const b = e.bookingId ? findBooking(e.bookingId) : null;
-      return [e.date, e.category, e.amount, e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : 'General')];
+      return [e.date, e.category, e.amount, e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : 'Monthly')];
     });
     const lines = [['Date', 'Category', 'Amount', 'Note', 'Booking'], ...rows].map((row) => row.map(csvCell).join(','));
     return '﻿' + lines.join('\r\n') + '\r\n';
@@ -387,29 +431,50 @@
 
   // ---------------------------------------------------------------- expense cards (booking details and List)
 
-  /** An expense of a booking shows the booking, not a date of its own (on the booking page: just the amount). */
-  function expenseCard(raw, showBooking = true) {
-    const e = dated(raw);
-    const b = e.bookingId ? findBooking(e.bookingId) : null;
-    const top = b ? (showBooking ? 'For ' + bookingLabel(b) : fullMoney(e.amount)) : dayLabel(e.date);
-    return h('button', { type: 'button', class: 'card expense' + (e.date < state.today ? ' past' : ''), onclick: () => openExpense(raw) },
-      h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, top), h('span', { class: 'tag' }, e.category)),
-      b && !showBooking ? null : h('span', { class: 'card-row' }, h('span', { class: 'card-name' }, fullMoney(e.amount))),
-      !b && e.bookingId ? h('span', { class: 'card-guests' }, 'For a booking that was removed') : null,
+  /** An expense on its booking's page: amount, kind and note (no date of its own); tap it to change it. */
+  function expenseCard(e) {
+    return h('button', { type: 'button', class: 'card expense' + (dated(e).date < state.today ? ' past' : ''), onclick: () => openExpense(e) },
+      h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, fullMoney(e.amount)), h('span', { class: 'tag' }, e.category)),
       e.note ? h('span', { class: 'card-guests' }, e.note) : null);
+  }
+
+  /** One tappable line of an expense: kind and note, amount. */
+  const expenseLine = (e) => h('button', { type: 'button', class: 'exp-line', onclick: () => openExpense(e) },
+    h('span', { class: 'exp-what' }, e.note ? `${e.category} · ${e.note}` : e.category), h('b', null, fullMoney(e.amount)));
+
+  // ---------------------------------------------------------------- monthly expenses (box above the calendar, its page)
+
+  /** Above the calendar grid: the total of the month's own expenses in one slim box; tap it to see and add them. */
+  function calTop(month) {
+    const total = sum(monthlyOf(month));
+    return h('button', { type: 'button', class: 'card month-box', onclick: () => go({ name: 'monthExpenses', month }),
+      'aria-label': `Monthly expenses, ${monthName(month)}: ${fullMoney(total)}` },
+    h('span', { class: 'month-box-label' }, 'Monthly expenses'),
+    h('span', { class: 'badge spent' + (total ? '' : ' none') }, shortMoney(total)),
+    h('span', { class: 'month-box-go', 'aria-hidden': 'true' }, '›'));
+  }
+
+  function monthExpensesScreen() {
+    const { month } = state.screen;
+    const list = monthlyOf(month);
+    return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
+      h('section', { class: 'exp-box' },
+        h('div', { class: 'exp-head' }, h('h3', null, monthName(month)), h('span', { class: 'exp-total' }, fullMoney(sum(list)))),
+        list.length ? list.map(expenseLine) : h('p', { class: 'muted exp-none' }, 'No monthly expenses yet.')),
+      button('Add a monthly expense', () => openExpense(null, '', month), 'primary'),
+      h('p', { class: 'muted' }, 'An expense for one booking: open that booking and add it there.'))];
   }
 
   // ---------------------------------------------------------------- add / edit form
 
-  function openExpense(expense, bookingId = '', date = todayStr()) {
-    draft = expense ? { ...expense, amountText: String(expense.amount), newCategory: '' }
-      : { id: '', date, amountText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId };
-    go({ name: 'expenseForm', from: state.screen.name, bookingId: state.screen.id });          // where to go back to
+  /** `month` = the month a new monthly expense belongs to (it has no day of its own). */
+  function openExpense(expense, bookingId = '', month = state.today.slice(0, 7)) {
+    draft = expense ? { ...expense, amountText: String(expense.amount), newCategory: '', month: dated(expense).date.slice(0, 7) }
+      : { id: '', date: '', amountText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId, month };
+    go({ name: 'expenseForm', back: state.screen });          // where to go back to: the booking page or the month's page
   }
 
-  /** Where the expense form returns to: the booking page, the Calendar or the List. */
-  const backTarget = () => (state.screen.from === 'detail' ? { name: 'detail', id: state.screen.bookingId, from: 'list' }
-    : { name: state.screen.from === 'calendar' ? 'calendar' : 'list' });
+  const backTarget = () => state.screen.back || { name: 'calendar' };
 
   function field(label, control, extra) {
     return h('div', { class: 'field' }, h('label', null, label), control, extra);
@@ -429,19 +494,17 @@
       ? h('input', { id: 'f-newCategory', type: 'text', placeholder: 'Category name', value: d.newCategory,
         oninput: (e) => { d.newCategory = e.target.value; } }) : null;
     const bookingSelect = h('select', { id: 'f-booking', value: d.bookingId, onchange: (e) => { d.bookingId = e.target.value; render(); } },
-      h('option', { value: '' }, 'General (not for one booking)'),
+      h('option', { value: '' }, 'Monthly expense (no booking)'),
       d.bookingId && !findBooking(d.bookingId) ? h('option', { value: d.bookingId }, 'A booking that was removed') : null,
       bookings.map((b) => h('option', { value: b.id }, bookingLabel(b))));
     return [header(d.id ? 'Edit expense' : 'New expense', () => go(back)), h('main', { class: 'form' },
-      // an expense for a booking has no date of its own: it sits on the booking's start date
-      findBooking(d.bookingId) ? null
-        : field('Date', h('input', { id: 'f-date', type: 'date', value: d.date, oninput: (e) => { d.date = e.target.value; } })),
+      // no date: an expense for a booking sits on the booking's start date, a monthly expense belongs to its month
       field('Amount (TZS)', h('input', { id: 'f-amount', type: 'text', inputmode: 'numeric', autocomplete: 'off',
         placeholder: 'e.g. 45000 or 45k', value: d.amountText, oninput: (e) => { d.amountText = e.target.value; } }),
       h('div', { class: 'error', id: 'e-amount' })),
       field('Category', select, newCategory),
-      field('For which booking?', bookingSelect, findBooking(d.bookingId)
-        ? h('p', { class: 'muted' }, 'It is counted on the day this booking starts.') : null),
+      field('For which booking?', bookingSelect, h('p', { class: 'muted' }, findBooking(d.bookingId)
+        ? 'It is counted on the day this booking starts.' : `It counts in ${monthName(d.month)}.`)),
       field('Note', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note, oninput: (e) => { d.note = e.target.value; } })),
       d.id ? button('Delete this expense', confirmDeleteExpense, 'danger-outline') : null),
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
@@ -452,7 +515,7 @@
     const amount = parseMoney(d.amountText);
     const booking = findBooking(d.bookingId);
     if (booking) d.date = booking.startDate;
-    if (!isDate(d.date)) { toast('Choose the date'); return; }
+    else if (!(d.date || '').startsWith(d.month)) d.date = d.month + '-01';       // a monthly expense: its month is what counts
     if (!(amount > 0)) { document.getElementById('e-amount').textContent = 'Write the amount, for example 45000 or 45k.'; return; }
     let category = d.category === NEW_OPTION ? cleanText(d.newCategory) || 'Other' : d.category;
     category = categoryOptions().find((o) => o.toLowerCase() === category.toLowerCase()) || category;   // 'household' = 'Household'
@@ -477,7 +540,8 @@
 
   async function confirmDeleteExpense() {
     const d = draft;
-    const ok = await ask('Delete this expense?', `${fullMoney(d.amount)} · ${d.category} · ${dayLabel(dated(d).date)}`,
+    const booking = findBooking(d.bookingId);
+    const ok = await ask('Delete this expense?', `${fullMoney(d.amount)} · ${d.category} · ${booking ? dayLabel(booking.startDate) : monthName(d.month)}`,
       [{ label: 'Yes, delete', value: true, cls: 'danger' }]);
     if (!ok) return;
     await deleteExpense(d.id);
@@ -500,11 +564,8 @@
       list.length ? [
         h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
           tile('Profit', chartMoney(received - spent))),
-        list.map((e) => expenseCard(e, false))] : h('p', { class: 'chart-note' }, 'No expenses for this booking yet.'),
-      button('Add an expense for this booking', () => {
-        draft = { id: '', date: todayStr(), amountText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId: b.id };
-        go({ name: 'expenseForm', from: 'detail', bookingId: b.id });
-      }, 'secondary'));
+        list.map(expenseCard)] : h('p', { class: 'chart-note' }, 'No expenses for this booking yet.'),
+      button('Add an expense for this booking', () => openExpense(null, b.id, b.startDate.slice(0, 7)), 'secondary'));
   }
 
   /** Cards of the Charts tab. `months` = the months of the view, `stats` = the villa's numbers for them. */
@@ -619,9 +680,6 @@
     }
   }
 
-  /** Expenses linked to no booking (or to one that was removed) on a day. */
-  const independentOn = (day) => store.expenses.filter((e) => e.date === day && !findBooking(e.bookingId)).sort(byExpenseDate);
-
   /** Next to the name in a booking box (Calendar and List): what is still due (yellow) and the money received (green). */
   function cardTop(b) {
     const status = moneyStatus(b);
@@ -637,23 +695,6 @@
     return spent > 0 ? h('span', { class: 'badge spent' }, shortMoney(spent)) : null;
   }
 
-  /** The List: expenses that belong to no booking, among the bookings by date. `when` = 'coming' | 'past'. */
-  const listExtras = (when) => store.expenses.filter((e) => !findBooking(e.bookingId) && (e.date < state.today) === (when === 'past'))
-    .map((e) => ({ date: e.date, node: expenseCard(e) }));
-
-  /** The + button of the List and of the Calendar (the chosen day): a booking or an expense. */
-  function onAdd(screenName) {
-    if (screenName !== 'list' && screenName !== 'calendar') return false;
-    const day = screenName === 'calendar' ? state.calDay : '';
-    ask('What do you want to add?', '', [
-      { label: 'A booking', value: 'booking', cls: 'primary' },
-      { label: 'An expense', value: 'expense', cls: 'secondary' }]).then((what) => {
-      if (what === 'booking') openForm(null, day);
-      else if (what === 'expense') openExpense(null, '', day || todayStr());
-    });
-    return true;
-  }
-
   const todayFrom = (iso) => {
     const d = new Date(iso);
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -663,31 +704,21 @@
     dbName: 'shubbys_villa_ext',              // this app's own copy of the bookings: NEVER rename
     title: "Shubby's Villa +",
     formScreens: ['expenseForm'],
-    screens: { expenseForm: expenseFormScreen },
-    onAdd,
+    screens: { expenseForm: expenseFormScreen, monthExpenses: monthExpensesScreen },
     afterSync,
     formValues,
     formField,
     formErrors,
     afterSave,
-    listExtras,
     overall: ({ received }) => {                  // the Overall card of Charts: all expenses and the profit so far
       const spent = sum(store.expenses);
       return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Profit', chartMoney(received - spent)),
         tile('Margin', received > 0 ? Math.round((received - spent) / received * 100) + '%' : '–'));
     },
-    // Under the calendar only the independent expenses of the day, with their total; a booking's expenses are in its box (cardBadges).
-    dayDetails: (day) => {
-      const list = independentOn(day);
-      // one compact box: title and total, then one tappable line per expense
-      return list.length ? h('section', { class: 'exp-box' },
-        h('div', { class: 'exp-head' }, h('h3', null, 'Expenses of the day'), h('span', { class: 'exp-total' }, fullMoney(sum(list)))),
-        list.map((e) => h('button', { type: 'button', class: 'exp-line', onclick: () => openExpense(e) },
-          h('span', { class: 'exp-what' }, e.note ? `${e.category} · ${e.note}` : e.category), h('b', null, fullMoney(e.amount))))) : null;
-    },
-    // Left corner: an independent expense on this day. Right corner: the day is inside a booking that has expenses.
-    dayMark: (day) => [independentOn(day).length ? h('i', { class: 'exp-mark left', 'aria-hidden': 'true' }) : null,
-      bookingsOn(day).some((b) => expensesOf(b.id).length) ? h('i', { class: 'exp-mark right', 'aria-hidden': 'true' }) : null],
+    calTop,
+    // One red triangle: on the first day of a booking that has expenses (the check-in day of a sleep-over).
+    dayMark: (day) => (state.bookings.some((b) => b.startDate === day && expensesOf(b.id).length)
+      ? h('i', { class: 'exp-mark', 'aria-hidden': 'true' }) : null),
     cardTop,
     cardBadges,
     init,
