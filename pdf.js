@@ -245,7 +245,10 @@ function pdfBookingCells(b, today) {
   const now = b.startDate <= today && today <= endOf(b);
   let advance = [];
   let remaining = [];
-  if (b.price !== null) {
+  if (isCancelled(b)) {                // worth only its advance: the price column says so, nothing is due
+    advance = [{ text: shortMoney(b.advance || 0) }];
+    remaining = [muted('–')];
+  } else if (b.price !== null) {
     advance = [b.advance === null ? muted('not noted') : { text: shortMoney(b.advance) }];
     const due = dueOf(b);
     remaining = [due > 0 ? { text: shortMoney(due), bold: true, color: PDF_COLORS.due }
@@ -260,7 +263,7 @@ function pdfBookingCells(b, today) {
     [{ text: b.service }],
     [{ text: b.clientName || '(no name)', bold: true }, { text: b.phone }],
     [{ text: guestsLabel(b) }],
-    [{ text: b.price === null ? '' : shortMoney(b.price) }],
+    [isCancelled(b) ? { text: 'Cancelled', bold: true, color: PDF_COLORS.muted } : { text: b.price === null ? '' : shortMoney(b.price) }],
     advance,
     remaining,
     [{ text: b.paidTo }],
@@ -275,7 +278,7 @@ function pdfTotalCells(label, list) {
   // The label may use the first four columns, which are empty in a total row.
   const wide = PDF_COLUMNS.slice(0, 4).reduce((total, c) => total + c.width, 0);
   return [pdfCell([{ text: label, bold: true }], wide), [], [], [],
-    bold(sum((b) => b.price), 4), bold(sum((b) => b.advance), 5), bold(sum(dueOf), 6, PDF_COLORS.due), [], []];
+    bold(sum(priceOf), 4), bold(sum((b) => b.advance), 5), bold(sum(dueOf), 6, PDF_COLORS.due), [], []];
 }
 
 /** The whole file. `list` = the current and coming bookings, sorted by date. */

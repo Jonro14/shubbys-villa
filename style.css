@@ -19,6 +19,7 @@
   --both: #7a4a9c;               /* occupancy: a day with a sleep-over night AND a day booking */
   --airbnb: #e0447c;
   --c-paid: #2e8b57;
+  --cancel: #8c7f76;             /* cancelled bookings: grey, dashed */
   --c-due: #d6453b;
   --tabs: 62px;
 }
@@ -45,6 +46,7 @@
     --both: #c09ae0;
     --airbnb: #ff74a6;
     --c-paid: #5cc37a;
+    --cancel: #a89a90;
     --c-due: #ff8a80;
   }
 }
@@ -266,8 +268,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .badge { flex: none; margin-left: auto; }
 .badge.due { background: var(--due-bg); color: var(--due); }
 .badge.paid { background: var(--paid-bg); color: var(--paid); }
+.badge.cancelled { background: var(--unknown-bg); color: var(--unknown); }
 
 .tag { color: #fff; background: #6b5e55; overflow-wrap: anywhere; }
+.tag-pair { display: flex; align-items: center; flex: none; gap: 6px; }
+.tag.cancelled-tag { color: var(--muted); background: transparent; box-shadow: inset 0 0 0 1.5px var(--cancel); }
+.card.cancelled { background: transparent; border-style: dashed; }
+.card.cancelled .card-date, .card.cancelled .card-name { color: var(--muted); }
+.cancel-note { margin: 12px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--unknown-bg); color: var(--unknown); font-weight: 600; }
 .svc-gathering { background: #8a5a14; }
 .svc-malazi { background: #2f5f8f; }
 .svc-bridal { background: #8e3d73; }
@@ -320,10 +328,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .day.selected { border-color: var(--accent); }
 .dots { display: flex; gap: 3px; height: 7px; }
 .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.dots i.cancelled { background: transparent; box-shadow: inset 0 0 0 1.5px var(--cancel); }
 
 /* Sleep-over lines: they reach half of the gap (and the border) on each side, so neighbouring days connect. */
 .stay { position: absolute; height: 5px; background: var(--stay); }
 .stay.airbnb, .legend i.airbnb { background: var(--airbnb); }
+.stay.cancelled, .legend i.key-stay.cancelled { background: repeating-linear-gradient(90deg, var(--cancel) 0 4px, transparent 4px 7px); }
 .stay.row0 { bottom: 14px; }
 .stay.row1 { bottom: 8px; }
 .stay.row2 { bottom: 2px; }
@@ -333,6 +343,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .stay.from::before, .stay.to::before {
   content: ""; position: absolute; top: -2px; width: 9px; height: 9px; border-radius: 50%; background: inherit;
 }
+.stay.cancelled::before { background: var(--cancel); }
 .stay.from::before { left: -1px; }
 .stay.to::before { right: -1px; }
 
@@ -340,7 +351,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .legend span { display: flex; align-items: center; gap: 6px; }
 .legend i.key-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .legend i.key-stay { width: 22px; height: 5px; border-radius: 3px; }
-.legend i.key-stay:not(.airbnb) { background: var(--stay); }
+.legend i.key-stay:not(.airbnb):not(.cancelled) { background: var(--stay); }
 .day-note { margin-top: 12px; color: var(--muted); font-weight: 700; }
 .nights { margin-top: 4px; color: var(--muted); font-weight: 600; }
 .form .nights { margin-top: 10px; }
@@ -371,6 +382,7 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .bar-nights { fill: var(--stay); }
 .bar-days { fill: var(--accent); }
 .bar-both { fill: var(--both); }
+.bar-cancel { fill: var(--cancel); }
 .bar-zero { fill: var(--line); }
 .legend i.key-box { width: 12px; height: 12px; border-radius: 3px; }
 .legend i.key-box.bar-paid { background: var(--c-paid); }
@@ -378,6 +390,7 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .legend i.key-box.bar-nights { background: var(--stay); }
 .legend i.key-box.bar-days { background: var(--accent); }
 .legend i.key-box.bar-both { background: var(--both); }
+.legend i.key-box.bar-cancel { background: var(--cancel); }
 .legend i.key-before { width: 3px; height: 14px; border-radius: 1px; background: var(--text); }
 
 .hrow { margin-top: 12px; }

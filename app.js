@@ -12,8 +12,9 @@ const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // banners, title, init, dbName, formValues, formField, formErrors, afterSave, dayMark, calTop, overall, cardTop, cardBadges) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
-const DATA_VERSION = 1;                // bump + add a migration when the record changes
-const MIGRATIONS = {};                 // { 1: (booking) => bookingInVersion2 }
+const DATA_VERSION = 2;                // bump + add a migration when the record changes
+// Version 2 added `cancelled` (a cancelled booking keeps only its advance). Safe to run twice.
+const MIGRATIONS = { 1: (booking) => ({ ...booking, cancelled: booking.cancelled === true }) };
 const LS_BOOKINGS = DB_NAME + '.bookings';
 const LS_META = DB_NAME + '.meta';
 
@@ -72,8 +73,8 @@ function toast(message) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
 }
 
-/** In-app question. buttons: [{label, value, cls}]. Resolves with the value (Cancel = null). */
-function ask(title, text, buttons) {
+/** In-app question. buttons: [{label, value, cls}]. Resolves with the value (the dismiss button, 'Cancel', = null). */
+function ask(title, text, buttons, dismiss = 'Cancel') {
   return new Promise((resolve) => {
     const close = (value) => { overlay.remove(); resolve(value); };
     const overlay = h('div', { class: 'overlay' },
@@ -81,7 +82,7 @@ function ask(title, text, buttons) {
         h('h2', null, title),
         text ? h('p', null, text) : null,
         buttons.map((b) => button(b.label, () => close(b.value), b.cls)),
-        button('Cancel', () => close(null), 'quiet')));
+        button(dismiss, () => close(null), 'quiet')));
     document.body.append(overlay);
   });
 }
@@ -170,11 +171,19 @@ function shortMoney(n) {
   return group(Number(whole)) + (decimals ? '.' + decimals : '') + 'K';
 }
 
-/** Money still to collect. A booking without price never owes anything. */
-const dueOf = (b) => (b.price > 0 ? Math.max(0, b.price - (b.advance || 0)) : 0);
+const isCancelled = (b) => b.cancelled === true;
+
+/** What a booking is worth. A cancelled one keeps only its advance: nothing is refunded and the rest of the price is gone. */
+const priceOf = (b) => (isCancelled(b) ? (b.advance || 0) : (b.price > 0 ? b.price : 0));
+/** Money received from a booking: the advance, at most what it is worth. */
+const paidOf = (b) => Math.min(b.advance || 0, priceOf(b));
+
+/** Money still to collect. A booking without price never owes anything, a cancelled one nothing. */
+const dueOf = (b) => (b.price > 0 && !isCancelled(b) ? Math.max(0, b.price - (b.advance || 0)) : 0);
 
 /** {cls, text} for the badge, or null when there is no price (e.g. blocked days). */
 function moneyStatus(b) {
+  if (isCancelled(b)) return { cls: 'cancelled', text: b.advance > 0 ? 'Kept ' + shortMoney(b.advance) : 'No advance' };
   if (!(b.price > 0)) return null;
   const due = dueOf(b);
   return due > 0 ? { cls: 'due', text: 'Due ' + shortMoney(due) } : { cls: 'paid', text: 'Paid' };
@@ -235,6 +244,7 @@ function normalizeBooking(raw) {
     service: cleanText(raw.service) || 'Other',
     price: cleanNumber(raw.price),
     advance: cleanNumber(raw.advance),
+    cancelled: raw.cancelled === true,
     paidTo: cleanText(raw.paidTo),
     adults: cleanNumber(raw.adults),
     kids: cleanNumber(raw.kids),
@@ -484,12 +494,14 @@ function csvCell(value) {
 
 function csvText() {
   const head = ['Start date', 'End date', 'Service', 'Client', 'Phone', 'Price', 'Advance',
-    'Remaining', 'Paid to', 'Adults', 'Kids', 'Guests', 'Notes'];
+    'Remaining', 'Paid to', 'Adults', 'Kids', 'Guests', 'Notes', 'Cancelled'];
   const rows = [...state.bookings].sort(byDate).map((b) => [
     b.startDate, b.endDate, b.service, b.clientName,
     b.phone.replace(/^(0\d{3})(\d{3})(\d{3})$/, '$1 $2 $3'),   // spaces keep the leading 0 in Excel
-    b.price, b.advance, b.price === null ? null : b.price - (b.advance || 0),
-    b.paidTo, b.adults, b.kids, b.guestsText, b.notes,
+    // a cancelled booking is worth only its advance (price column), so the columns still add up
+    isCancelled(b) ? b.advance || 0 : b.price, b.advance,
+    isCancelled(b) ? 0 : (b.price === null ? null : b.price - (b.advance || 0)),
+    b.paidTo, b.adults, b.kids, b.guestsText, b.notes, isCancelled(b) ? 'Yes' : '',
   ]);
   const lines = [head, ...rows].map((row) => row.map(csvCell).join(','));
   return '﻿' + lines.join('\r\n') + '\r\n';        // BOM: Excel then reads UTF-8
@@ -719,10 +731,11 @@ function guestsLabel(b) {
 function card(b) {
   return h('button', {
     type: 'button',
-    class: 'card' + (isPast(b) ? ' past' : ''),
+    class: 'card' + (isPast(b) ? ' past' : '') + (isCancelled(b) ? ' cancelled' : ''),
     onclick: () => go({ name: 'detail', id: b.id, from: state.screen.name }),
   },
-  h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, rangeLabel(b)), serviceTag(b.service)),
+  h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, rangeLabel(b)),
+    h('span', { class: 'tag-pair' }, isCancelled(b) ? h('span', { class: 'tag cancelled-tag' }, 'Cancelled') : null, serviceTag(b.service))),
   h('span', { class: 'card-row' }, h('span', { class: 'card-name' }, b.clientName || '(no name)'), ext.cardTop?.(b)),
   h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), ext.cardBadges ? ext.cardBadges(b) : badge(b)));
 }
@@ -745,7 +758,7 @@ function monthTotals(list) {
   const sum = (get) => list.reduce((total, b) => total + (get(b) || 0), 0);
   const cell = (label, n) => h('span', null, h('small', null, label), h('b', null, shortMoney(n)));
   return h('div', { class: 'totals' },
-    cell('Price', sum((b) => b.price)),
+    cell('Price', sum(priceOf)),
     cell('Advance', sum((b) => b.advance)),
     cell('Remaining', sum(dueOf)));
 }
@@ -850,11 +863,11 @@ function listScreen() {
 
 // ---------------------------------------------------------------- calendar screen
 
-function bookingsOn(day) {
-  return state.bookings.filter((b) => b.startDate <= day && day <= endOf(b)).sort(byDate);
-}
+/** What is booked on a day. Cancelled bookings keep their place in the calendar but do not occupy the day. */
+const bookingsOn = (day) => state.bookings.filter((b) => !isCancelled(b) && b.startDate <= day && day <= endOf(b)).sort(byDate);
+const cancelledOn = (day) => state.bookings.filter((b) => isCancelled(b) && b.startDate <= day && day <= endOf(b)).sort(byDate);
 
-const leavingOn = (day) => state.bookings.filter((b) => isStay(b) && leaveDay(b) === day).sort(byDate);
+const leavingOn = (day) => state.bookings.filter((b) => !isCancelled(b) && isStay(b) && leaveDay(b) === day).sort(byDate);
 
 /** Every stay with the row of its line. It keeps the row, and may share it with one that leaves the day it arrives. */
 function stayRows() {
@@ -873,7 +886,7 @@ function stayLines(day, stays) {
     let part = 'through';
     if (day === b.startDate) part = 'from';
     else if (day === leaveDay(b)) part = 'to';
-    return h('i', { class: `stay ${part} row${row}${b.service === 'Airbnb' ? ' airbnb' : ''}`, 'data-id': b.id });
+    return h('i', { class: `stay ${part} row${row}${b.service === 'Airbnb' ? ' airbnb' : ''}${isCancelled(b) ? ' cancelled' : ''}`, 'data-id': b.id });
   });
 }
 
@@ -891,7 +904,8 @@ function calendarCell(day, stays) {
     onclick: () => { state.calDay = day; render(); },
   },
   h('span', null, String(Number(day.slice(8)))),
-  h('span', { class: 'dots' }, list.filter((b) => !isStay(b)).slice(0, 3).map(() => h('i'))),
+  h('span', { class: 'dots' }, [...list.filter((b) => !isStay(b)).map(() => h('i')),
+    ...cancelledOn(day).filter((b) => !isStay(b)).map(() => h('i', { class: 'cancelled' }))].slice(0, 3)),
   stayLines(day, stays),
   ext.dayMark?.(day));
 }
@@ -899,13 +913,15 @@ function calendarCell(day, stays) {
 function legend() {
   const item = (cls, label) => h('span', null, h('i', { class: cls, 'aria-hidden': 'true' }), label);
   return h('div', { class: 'legend' },
-    item('key-dot', 'Day booking'), item('key-stay', 'Sleep-over'), item('key-stay airbnb', 'Airbnb'));
+    item('key-dot', 'Day booking'), item('key-stay', 'Sleep-over'), item('key-stay airbnb', 'Airbnb'),
+    state.bookings.some(isCancelled) ? item('key-stay cancelled', 'Cancelled') : null);
 }
 
 /** Under the calendar: who leaves on the chosen day, then what is booked on it. */
 function dayBookings(day) {
   const list = bookingsOn(day);
   const leaving = leavingOn(day);
+  const cancelled = cancelledOn(day);
   const note = (text) => h('p', { class: 'day-note' }, text);
   return [
     h('h3', { class: 'part' }, dayLabel(day, true)),
@@ -913,6 +929,7 @@ function dayBookings(day) {
     list.length ? [leaving.length ? note('Booked this day') : null, list.map(card)] : h('div', { class: 'empty' },
       h('p', null, leaving.length ? 'Free for a new booking.' : 'Free day.'),
       button('Add booking on this day', () => openForm(null, day), 'secondary')),
+    cancelled.length ? [note('Cancelled'), cancelled.map(card)] : null,
   ];
 }
 
@@ -1001,8 +1018,10 @@ const chartFirst = () => state.chartStart
 function chartStats(months) {
   const [first, last] = [months[0], months[months.length - 1]];
   const nowMonth = state.today.slice(0, 7);
+  // Cancelled bookings: their advance counts as money (price and received), but they take no nights or days. They are counted
+  // apart: `cancelled` = ids, `cancelDays` = days freed, `kept` = the advances, `lost` = the part of the price that is not paid.
   const rows = months.map((month) => ({ month, price: 0, received: 0, nights: new Set(), days: new Set(), bookings: 0,
-    length: monthLength(month), coming: month > nowMonth }));
+    ids: new Set(), cancelled: new Set(), cancelDays: 0, kept: 0, lost: 0, length: monthLength(month), coming: month > nowMonth }));
   const byMonth = new Map(rows.map((r) => [r.month, r]));
   const services = new Map();
   const people = new Map();
@@ -1011,30 +1030,41 @@ function chartStats(months) {
   for (const b of state.bookings) {
     const shares = monthShares(b, first, last);
     if (!shares.length) continue;
-    const price = b.price > 0 ? b.price : 0;
-    const paid = Math.min(b.advance || 0, price);
+    const cancelled = isCancelled(b);
+    const price = priceOf(b);
+    const paid = paidOf(b);
+    const notPaid = cancelled && b.price > 0 ? Math.max(0, b.price - (b.advance || 0)) : 0;
     const part = shares.reduce((sum, s) => sum + s.days, 0) / dayCount(b);      // the part inside the view, 0..1
     for (const s of shares) {
       const row = byMonth.get(s.month);
       if (!row) continue;
       row.price += price * s.days / dayCount(b);
       row.received += paid * s.days / dayCount(b);
+      if (cancelled) {
+        row.cancelled.add(b.id);
+        row.cancelDays += s.days;
+        row.kept += paid * s.days / dayCount(b);
+        row.lost += notPaid * s.days / dayCount(b);
+        continue;
+      }
       row.bookings++;
+      row.ids.add(b.id);
       if (isStay(b)) for (let day = s.from; day <= s.to; day = addDays(day, 1)) row.nights.add(day);
       else row.days.add(b.startDate);
     }
-    if (isStay(b) && price > 0) stays.push(b);
+    if (!cancelled && isStay(b) && price > 0) stays.push(b);
     const svc = services.get(b.service) || { service: b.service, bookings: 0, nights: 0, days: 0, price: 0 };
     svc.bookings++;
     svc.price += price * part;
-    if (isStay(b)) svc.nights += Math.round(part * dayCount(b));
-    else svc.days += 1;
+    if (!cancelled && isStay(b)) svc.nights += Math.round(part * dayCount(b));
+    else if (!cancelled) svc.days += 1;
     services.set(b.service, svc);
     if (paid > 0) people.set(b.paidTo || 'Not set', (people.get(b.paidTo || 'Not set') || 0) + paid * part);
-    const notes = b.notes.toLowerCase();
+    const notes = cancelled ? '' : b.notes.toLowerCase();
     for (const [name, pattern] of EXTRAS) if (pattern.test(notes)) extras.set(name, (extras.get(name) || 0) + 1);
   }
-  for (const r of rows) { r.price = Math.round(r.price); r.received = Math.round(r.received); r.due = r.price - r.received; }
+  for (const r of rows) { r.price = Math.round(r.price); r.received = Math.round(r.received); r.kept = Math.round(r.kept); r.lost = Math.round(r.lost);
+    r.due = r.price - r.received; }
   return { rows, stays, services: [...services.values()], people: [...people].map(([name, money]) => ({ name, money })),
     extras: [...extras].map(([name, n]) => ({ name, n })) };
 }
@@ -1162,12 +1192,12 @@ function allTime() {
 function overallCard(everything) {
   const { firstMonth, all } = everything;
   const sum = (key) => all.rows.reduce((n, r) => n + r[key], 0);
-  const withInput = all.rows.filter((r) => r.bookings > 0);
+  const withInput = all.rows.filter((r) => r.bookings > 0 || r.cancelled.size > 0);
   const best = all.rows.reduce((top, r) => (!top || r.price > top.price ? r : top), null);
   const days = all.rows.reduce((n, r) => n + r.days.size, 0);
   const perMonth = withInput.length ? sum('price') / withInput.length : 0;
   return chartCard('Overall', `Everything since ${shortMonthYear(firstMonth)}, whatever month or period is chosen above.`,
-    h('div', { class: 'totals' }, tile('Bookings', String(state.bookings.length)),
+    h('div', { class: 'totals' }, tile('Bookings', String(state.bookings.filter((b) => !isCancelled(b)).length)),
       tile('Sleep-over nights', String(all.rows.reduce((n, r) => n + r.nights.size, 0))), tile('Day bookings', count(days, 'day'))),
     h('div', { class: 'totals' }, tile('Booked', chartMoney(sum('price'))), tile('Received', chartMoney(sum('received'))),
       tile('Still due', chartMoney(sum('due')))),
@@ -1187,7 +1217,7 @@ function chartsScreen() {
   const everything = allTime();
   // 6 months: always six, but only months with a booking. They end at the last such month up to 3 months from now, and the
   // arrows move through the months with bookings. Year: the calendar year, 12 months.
-  const active = everything.all.rows.filter((r) => r.bookings > 0).map((r) => r.month);
+  const active = everything.all.rows.filter((r) => r.bookings > 0 || r.cancelled.size > 0).map((r) => r.month);
   let first;
   let months;
   let startIdx = 0;
@@ -1256,6 +1286,19 @@ function chartsScreen() {
         + `${count(o.daysOnly, 'day')} with only a day booking, ${count(o.both, 'day')} with both`;
     },
     caption: 'Occupancy per month',
+  });
+  // Cancellations: one box with the bookings, the days freed and the money, for the chosen month or the whole view.
+  const cancelledIds = new Set(rows.flatMap((r) => [...r.cancelled]));
+  const keptIds = new Set(rows.flatMap((r) => [...r.ids]));
+  const cancelTop = Math.max(2, Math.ceil(Math.max(0, ...stats.rows.map((r) => r.cancelDays)) / 2) * 2);
+  const cancelChart = barChart({
+    rows: stats.rows,
+    max: cancelTop,
+    fmt: (v) => String(Math.round(v)),
+    parts: (r) => [[r.cancelDays, 'bar-cancel']],
+    label: (r) => `${monthName(r.month)}: ${count(r.cancelled.size, 'booking')} cancelled, ${count(r.cancelDays, 'day')} freed, `
+      + `${fullMoney(r.kept)} kept, ${fullMoney(r.lost)} lost`,
+    caption: 'Days cancelled per month',
   });
   const key = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
   const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.'
@@ -1335,6 +1378,18 @@ function chartsScreen() {
         tile('Day bookings', count(dayBookings, 'day')),
         tile('Bookings', String(chosen ? chosen.bookings : stats.rows.reduce((sum2, r) => sum2 + r.bookings, 0))))),
 
+    chartCard('Cancellations', 'Days that were booked and then cancelled. The advance is not refunded: it is the only money kept.',
+      cancelledIds.size ? [
+        cancelChart,
+        h('div', { class: 'legend' }, key('bar-cancel', 'Days cancelled')),
+        h('p', { class: 'part' }, span),
+        h('div', { class: 'totals' }, tile('Bookings cancelled', String(cancelledIds.size)),
+          tile('Days freed', String(sum('cancelDays'))),
+          tile('Of all bookings', Math.round(cancelledIds.size / (cancelledIds.size + keptIds.size) * 100) + '%')),
+        h('div', { class: 'totals' }, tile('Money kept', chartMoney(sum('kept'))), tile('Money lost', chartMoney(sum('lost')))),
+        h('p', { class: 'chart-note' }, 'Kept = the advances. Lost = the rest of the price, which does not come in.')]
+        : none('No cancellations in these months.')),
+
     chartCard('Services', 'Nights for sleep-overs, days for day bookings. The thin line is the period before.',
       svcPicker,
       h('div', { class: 'legend' }, key('bar-nights', 'Nights'), key('bar-days', 'Days'),
@@ -1378,6 +1433,38 @@ async function markPaid(b) {
   }
 }
 
+/** Cancelled: the advance is kept (nothing is refunded) and the dates become free. */
+async function cancelBooking(b) {
+  const kept = b.advance > 0 ? `The advance, ${fullMoney(b.advance)}, is kept and not refunded.` : 'No advance was paid, so nothing is kept.';
+  const ok = await ask('Cancel this booking?', `${b.clientName}, ${rangeLabel(b, true)}. ${kept} The rest of the price no longer counts and the dates are free again.`,
+    [{ label: 'Yes, cancel the booking', value: true, cls: 'danger' }], 'No, keep it');
+  if (!ok) return;
+  const latest = findBooking(b.id);                    // it may have changed on another device meanwhile
+  if (!latest) return;
+  try {
+    await saveBooking({ ...latest, cancelled: true, updatedAt: new Date().toISOString() });
+    render();
+    toast('Booking cancelled');
+  } catch (e) {
+    await tell('Not saved', 'Could not save. Try again.');
+  }
+}
+
+async function restoreBooking(b) {
+  const ok = await ask('Restore this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It counts again with its whole price.`,
+    [{ label: 'Yes, restore it', value: true, cls: 'primary' }], 'No');
+  if (!ok) return;
+  const latest = findBooking(b.id);
+  if (!latest) return;
+  try {
+    await saveBooking({ ...latest, cancelled: false, updatedAt: new Date().toISOString() });
+    render();
+    toast('Booking restored');
+  } catch (e) {
+    await tell('Not saved', 'Could not save. Try again.');
+  }
+}
+
 async function confirmDelete(b, back) {
   const ok = await ask('Delete this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It is deleted on all your devices. This cannot be undone.`,
     [{ label: 'Delete', value: true, cls: 'danger' }]);
@@ -1408,14 +1495,17 @@ function detailScreen() {
   const advance = b.advance === null ? (priced ? fullMoney(0) : '') : fullMoney(b.advance);   // nothing written = nothing paid
   return [header('Booking', () => go({ name: back })), h('main', { class: 'detail' },
     h('h2', { class: 'name' }, b.clientName || '(no name)'),
-    h('div', { class: 'tags' }, serviceTag(b.service), badge(b)),
+    h('div', { class: 'tags' }, isCancelled(b) ? h('span', { class: 'tag cancelled-tag' }, 'Cancelled') : null, serviceTag(b.service), badge(b)),
     h('p', { class: 'when' }, rangeLabel(b, true)),
     isStay(b) ? h('p', { class: 'nights' }, stayLabel(b)) : null,
     contactButtons(b),
+    isCancelled(b) ? h('p', { class: 'cancel-note' }, b.advance > 0
+      ? `Cancelled. The advance, ${fullMoney(b.advance)}, is kept and is all that counts for this booking.`
+      : 'Cancelled. No advance was paid, so nothing counts for this booking.') : null,
     h('dl', null,
-      row('Price', priced ? fullMoney(b.price) : ''),
-      row('Advance', advance),
-      row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
+      row(isCancelled(b) ? 'Price (not counted)' : 'Price', priced ? fullMoney(b.price) : ''),
+      row(isCancelled(b) ? 'Advance kept' : 'Advance', advance),
+      isCancelled(b) ? null : row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
       row('Paid to', b.paidTo),
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
@@ -1423,6 +1513,8 @@ function detailScreen() {
     ext.detail?.(b),
     dueOf(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
     button('Edit', () => openForm(b), 'secondary'),
+    isCancelled(b) ? button('Restore booking', () => restoreBooking(b), 'secondary')
+      : button('Mark as cancelled', () => cancelBooking(b), 'secondary'),
     button('Delete', () => confirmDelete(b, back), 'danger-outline'))];
 }
 
@@ -1546,8 +1638,8 @@ function stayHint() {
 
 function overlapWarning() {
   const range = draftRange();
-  if (!range) return null;
-  const clashes = state.bookings.filter((b) => b.id !== state.draft.id && overlaps(b, range)).sort(byDate);
+  if (!range || isCancelled(findBooking(state.draft.id) || {})) return null;          // cancelled dates are free again
+  const clashes = state.bookings.filter((b) => b.id !== state.draft.id && !isCancelled(b) && overlaps(b, range)).sort(byDate);
   if (!clashes.length) return null;
   return h('div', { class: 'banner warn column' },
     h('b', null, 'Already booked on these dates:'),

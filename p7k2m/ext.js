@@ -69,8 +69,8 @@
   const isMonthly = (e) => !findBooking(e.bookingId);
   const monthlyOf = (month) => store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(month)).sort(byExpenseDate);
   const bookingLabel = (b) => `${rangeLabel(b)} · ${b.clientName || b.service}`;
-  /** Money received from a booking: the advance, at most the price. */
-  const receivedOf = (b) => Math.min(b.advance || 0, b.price > 0 ? b.price : 0);
+  /** Money received from a booking: the advance, at most what it is worth (a cancelled booking: its advance). */
+  const receivedOf = (b) => paidOf(b);          // app.js loads after this file: look it up when called
 
   // ---------------------------------------------------------------- storage (its own IndexedDB)
 
@@ -719,7 +719,8 @@
   function cardTop(b) {
     const status = moneyStatus(b);
     const received = receivedOf(b);
-    const parts = [status && status.cls !== 'paid' ? badge(b) : null,
+    const parts = [status && status.cls !== 'paid' && status.cls !== 'cancelled' ? badge(b) : null,
+      isCancelled(b) ? h('span', { class: 'badge cancelled' }, 'Cancelled') : null,
       received > 0 ? h('span', { class: 'badge paid' }, shortMoney(received)) : null].filter(Boolean);
     return parts.length ? h('span', { class: 'badge-row' }, parts) : null;
   }
