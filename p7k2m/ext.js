@@ -72,6 +72,9 @@
   const isMonthly = (e) => !findBooking(e.bookingId);
   const monthlyOf = (month) => store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(month)).sort(byExpenseDate);
   const monthlyAll = () => store.expenses.filter(isMonthly);
+  /** What an expense costs her for real (decision 81): a monthly expense is a loan to the villa, so only the part NOT paid back yet counts. */
+  const netOf = (e) => (isMonthly(e) ? Math.max(0, e.amount - e.paidBack) : e.amount);
+  const sumNet = (list) => list.reduce((total, e) => total + netOf(e), 0);
   /** The kind of an expense: a monthly one is always Extra expenses (decision 79); the stored category is not rewritten. */
   const categoryOf = (e) => (isMonthly(e) ? EXTRA : e.category);
   /** A monthly expense in the shape of the villa app's boxes (app.js extraBox). */
@@ -655,7 +658,7 @@
   /** The second bar of the villa's Money chart: what was spent in each month. */
   function moneySide() {
     const all = datedExpenses();
-    return { name: 'Spent', cls: 'bar-spent', of: (r) => sum(all.filter((e) => e.date.startsWith(r.month))) };
+    return { name: 'Spent', cls: 'bar-spent', of: (r) => sumNet(all.filter((e) => e.date.startsWith(r.month))) };
   }
 
   /** Cards of the Charts tab. `months` = the months of the view, `stats` = the villa's numbers for them. */
@@ -664,8 +667,8 @@
     // The profit of a month: what was received, minus its bookings' expenses, minus its monthly expenses.
     const rows = stats.rows.map((r) => {
       const inMonth = all.filter((e) => e.date.startsWith(r.month));
-      const monthly = sum(inMonth.filter(isMonthly));
-      const booking = sum(inMonth) - monthly;
+      const monthly = sumNet(inMonth.filter(isMonthly));          // only the part not paid back yet (decision 81)
+      const booking = sum(inMonth.filter((e) => !isMonthly(e)));
       return { ...r, booking, monthly, real: r.received - booking - monthly };
     });
     const shown = chosen ? rows.filter((r) => r.month === chosen.month) : rows;
@@ -718,7 +721,7 @@
     const owedInView = owedOf(kindIn(inView, EXTRA));
 
     return [
-      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. Only you see this.',
+      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. Monthly expenses count only the part not paid back yet. Only you see this.',
         profitChart,
         h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-exp-book', 'Booking expenses'),
           legend('bar-exp-month', 'Monthly expenses')),
@@ -826,7 +829,7 @@
     formErrors,
     afterSave,
     overall: ({ received }) => {                  // the Overall card of Charts: all expenses and the profit so far
-      const spent = sum(store.expenses);
+      const spent = sumNet(store.expenses);
       return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Real profit', chartMoney(received - spent)),
         tile('Margin', received > 0 ? Math.round((received - spent) / received * 100) + '%' : '–'));
     },
