@@ -28,20 +28,11 @@
 .badge-row .badge { margin-left: 0; }
 .badge.due { background: var(--warn-bg); color: var(--warn); }
 .badge.spent { background: var(--due-bg); color: var(--due); }
-.exp-box { margin-top: 20px; padding: 10px 14px 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
-.exp-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.exp-head h3 { margin: 0; font-size: 19px; color: var(--accent); }
-.exp-total { color: var(--due); font-weight: 700; }
-.exp-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 6px 0 6px 10px; border: 0; border-top: 1px solid var(--line); border-left: 4px solid var(--c-due); background: none; color: var(--text); font: inherit; font-size: 16px; text-align: left; }
-.exp-head + .exp-line { margin-top: 6px; }
-.exp-what { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.exp-line b { flex: none; color: var(--due); }
-.exp-none { margin: 6px 0 4px; }
 /* The month's own expenses: one slim box between the month name and the calendar grid (like a booking box, one line). */
 .badge.spent.none { background: var(--soft); color: var(--muted); }
 /* Charts: the spent bar of Money and the three parts of Profit. */
-:root { --c-fund: #2a9d9d; --c-owed: #e0403a; --c-spent: #4a5d8f; --c-exp-book: #d9822b; --c-exp-month: #7b4fa3; }
-@media (prefers-color-scheme: dark) { :root { --c-fund: #5fd0cf; --c-owed: #ff8a80; --c-spent: #9db0e8; --c-exp-book: #f2a65a; --c-exp-month: #b794e0; } }
+:root { --c-owed: #e0403a; --c-spent: #4a5d8f; --c-exp-book: #d9822b; --c-exp-month: #7b4fa3; }
+@media (prefers-color-scheme: dark) { :root { --c-owed: #ff8a80; --c-spent: #9db0e8; --c-exp-book: #f2a65a; --c-exp-month: #b794e0; } }
 .bar-spent { fill: var(--c-spent); }
 .bar-real { fill: var(--c-paid); }
 .bar-exp-book { fill: var(--c-exp-book); }
@@ -57,5 +48,3 @@
 .real-profit.loss { background: var(--due-bg); color: var(--due); }
 .bar-owed { fill: var(--c-owed); }
 .legend i.key-box.bar-owed { background: var(--c-owed); }
-.bar-fund { fill: var(--c-fund); }
-.legend i.key-box.bar-fund { background: var(--c-fund); }

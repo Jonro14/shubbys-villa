@@ -11,16 +11,22 @@
   const OWNER = location.pathname.includes('/p7k2m/');
   const EXPENSES_DB = 'shubbys_villa_ext_expenses';     // NEVER rename: it holds her expenses
   const EXPENSES_APP = 'shubbys_villa_ext_expenses';    // name inside the expenses backup file
-  const DATA_VERSION = 3;                                // bump + add a migration when the expense record changes
+  const DATA_VERSION = 4;                                // bump + add a migration when the expense record changes
   // 2 (2026-12-21): a monthly expense can be paid back little by little. 3 (decision 85): `paidBackBase` = what was already paid back
-  // when the fund started; only paybacks above it leave the Emergency + umeme fund.
+  // when the fund started; only paybacks above it leave the fund. 4 (decisions 86-87): `kind` of an expense without a booking:
+  // 'fund' = paid with the fund, 'loan' = the owner paid it first and the fund pays her back, 'own' = the owner's own money.
   const MIGRATIONS = { 1: (e) => ({ ...e, paidBack: 0 }), 2: (e) => {
       const base = Math.max(0, Math.round(Number(e.paidBack)) || 0);
       // a cost with something already paid back is sent again (new updatedAt), so every device learns its base
       return { ...e, paidBackBase: base, updatedAt: base > 0 ? new Date().toISOString() : e.updatedAt };
-    } };
-  const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', 'Other'];
-  const EXTRA = 'Extra expenses';                       // the one kind of every monthly expense (decision 79); not a choice
+    }, 3: (e) => ({ ...e, kind: 'loan' }) };             // every older one was a cost to pay back
+  const FUNDS = 'Funds';                                 // booking expense that puts money INTO the fund (was "Emergency + umeme")
+  const FUND_START = '2026-12-21';                       // the fund had FUND_OPENING that day; only bookings from then on feed it
+  const FUND_OPENING = 102000;
+  const LINES = 8;                                       // lines of a list in Funds before "Show all"
+  const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
+  const EXTRA = 'Extra expenses';                       // category of every cost of the Funds section; not a choice
+  const OWN = 'Monthly expenses';                       // category of the owner's own-money expenses; not a choice
   const BACKUP_DAYS = 30;
   const KIND_COLOURS = 8;                                // colours for the kinds in Charts (bar-cat0..7), then they repeat
   const DEFAULT_KIND = EXTRA;                            // the kind drawn at first
@@ -33,6 +39,7 @@
   const store = { expenses: [], meta: { customCategories: [], lastBackup: null, expSync: { cursor: null, known: {} }, expDeleted: {} },
     db: null, broken: false };
   let draft = null;                                      // the expense being typed
+  let showAll = {};                                      // lists of Funds opened with "Show all"
   let kindsPicked = null;                                // kinds chosen in Charts (null = the default)
 
   // ---------------------------------------------------------------- data
@@ -41,22 +48,28 @@
   const sum = (list) => list.reduce((total, e) => total + e.amount, 0);
   const byExpenseDate = (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt);
 
+  const fundsName = (category) => (/emerg.*umeme/i.test(category) ? FUNDS : category);      // its old name
+
   /** Fills defaults. Returns null if the record has no valid date or amount. */
   function normalizeExpense(raw) {
     if (!raw || typeof raw !== 'object' || !isDate(raw.date)) return null;
     const amount = Number(raw.amount);
     if (!Number.isFinite(amount) || amount <= 0) return null;
     const now = new Date().toISOString();
+    const kind = ['fund', 'own'].includes(raw.kind) && !cleanText(raw.bookingId) ? raw.kind : 'loan';
+    const back = kind === 'fund' ? amount : kind === 'own' ? 0 : Number(raw.paidBack);       // the fund owes nothing for what it paid itself
+    const paidBack = Math.min(Math.round(amount), Math.max(0, Math.round(back) || 0));
     return {
       ...raw,
       id: cleanText(raw.id) || newId(),
       date: raw.date,
       amount: Math.round(amount),
-      category: cleanText(raw.category) || 'Other',
+      category: fundsName(cleanText(raw.category)) || 'Other',
       note: cleanText(raw.note),
       bookingId: cleanText(raw.bookingId),                // '' = a general expense, not for one booking
-      paidBack: Math.min(Math.round(amount), Math.max(0, Math.round(Number(raw.paidBack)) || 0)),   // only used by monthly expenses
-      paidBackBase: Math.min(Math.round(amount), Math.max(0, Math.round(Number(raw.paidBack)) || 0), Math.max(0, Math.round(Number(raw.paidBackBase)) || 0)),
+      kind,                                               // only used without a booking
+      paidBack,
+      paidBackBase: Math.min(paidBack, Math.max(0, Math.round(Number(raw.paidBackBase)) || 0)),
       createdAt: raw.createdAt || now,
       updatedAt: raw.updatedAt || raw.createdAt || now,
     };
@@ -75,27 +88,33 @@
   };
   const datedExpenses = () => store.expenses.map(dated);
 
-  const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.map((e) => e.category)])
-    .filter((c) => c !== EXTRA);       // Extra expenses is not a choice: every monthly expense has it
+  const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.map((e) => e.category)].map(fundsName))
+    .filter((c) => c !== EXTRA && c !== OWN);       // not choices: costs without a booking have them
   const expensesOf = (bookingId) => store.expenses.filter((e) => e.bookingId === bookingId).sort(byExpenseDate);
-  /** A monthly expense belongs to no booking (or to one that was removed); it counts in the month of its date. */
+  /** Without a booking (or its booking was removed): a cost of the Funds section, or the owner's own (`isOwn`). */
   const isMonthly = (e) => !findBooking(e.bookingId);
-  const monthlyOf = (month) => store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(month)).sort(byExpenseDate);
-  const monthlyAll = () => store.expenses.filter(isMonthly);
-  /** Money of the bookings that start in `month` that was put into the fund (not the owner's profit). */
-  const fundOfMonth = (month) => state.bookings.filter((b) => b.startDate.startsWith(month)).reduce((n, b) => n + fundShare(b), 0);
-  /** For the Funds tab: what was paid back since the fund started (above `paidBackBase`), in total and per cost. */
-  function fundPaidBack() {
-    const items = monthlyAll().map((e) => ({ note: e.note, month: asExtra(e).month, amount: Math.max(0, e.paidBack - e.paidBackBase) }))
-      .filter((x) => x.amount > 0).sort((a, b) => b.month.localeCompare(a.month));
-    return { total: items.reduce((n, x) => n + x.amount, 0), items };
+  const isOwn = (e) => e.kind === 'own' && !e.bookingId;
+  const ownOf = (month) => store.expenses.filter((e) => isOwn(e) && e.date.startsWith(month)).sort(byExpenseDate).reverse();
+  const loans = () => store.expenses.filter((e) => isMonthly(e) && e.kind === 'loan');
+  /** The workers' page never shows nor keeps the owner's own expenses (decision 87). */
+  const mayKeep = (e) => OWNER || !isOwn(e);
+
+  /** The fund since FUND_START: { putIn, spent, back, balance } and the lines of each, newest first. */
+  function fundFigures() {
+    const newest = (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt);
+    const ins = datedExpenses().filter((e) => e.category === FUNDS && !isMonthly(e) && e.date >= FUND_START).sort(newest);
+    const outs = store.expenses.filter((e) => isMonthly(e) && e.kind === 'fund').sort(newest);
+    const putIn = sum(ins);
+    const spent = sum(outs);
+    const back = loans().reduce((n, e) => n + e.paidBack - e.paidBackBase, 0);
+    return { putIn, spent, back, balance: FUND_OPENING + putIn - spent - back, ins, outs };
   }
-  /** What an expense costs her for real (decision 81): a monthly expense is a loan to the villa, so only the part NOT paid back yet counts. */
+  /** What an expense costs her for real (decision 81): a cost of the Funds section only counts for the part NOT paid by the fund yet; the rest in full. */
   const netOf = (e) => (isMonthly(e) ? Math.max(0, e.amount - e.paidBack) : e.amount);
   const sumNet = (list) => list.reduce((total, e) => total + netOf(e), 0);
-  /** The kind of an expense: a monthly one is always Extra expenses (decision 79); the stored category is not rewritten. */
-  const categoryOf = (e) => (isMonthly(e) ? EXTRA : e.category);
-  /** A monthly expense in the shape of the villa app's boxes (app.js extraBox). */
+  /** The category shown: without a booking it is fixed; the stored one is not rewritten. */
+  const categoryOf = (e) => (isOwn(e) ? OWN : isMonthly(e) ? EXTRA : e.category);
+  /** A cost to pay back in the shape of the villa app's boxes (app.js extraBox). */
   const asExtra = (e) => ({ id: e.id, month: dated(e).date.slice(0, 7), amount: e.amount, paidBack: e.paidBack, note: e.note });
   const bookingLabel = (b) => `${rangeLabel(b)} · ${b.clientName || b.service}`;
   /** Money received from a booking: the advance, at most what it is worth (a cancelled booking: its advance). */
@@ -161,7 +180,7 @@
         await db.save(list);
       }
       if (stored <= DATA_VERSION) await db.setMeta('dataVersion', DATA_VERSION);
-      store.expenses = list.map(normalizeExpense).filter(Boolean);
+      store.expenses = list.map(normalizeExpense).filter((x) => x && mayKeep(x));
       for (const key of Object.keys(store.meta)) {
         const value = await db.getMeta(key);
         if (value !== undefined) store.meta[key] = value;
@@ -239,6 +258,10 @@
     const toRemove = [];
     for (const e of entries) {
       if (e.newer || sync.known[e.id]?.rev === e.rev) continue;
+      if (e.expense && !mayKeep(e.expense)) {               // not for this page; not marked as known (the owner's page may share this database)
+        if (byId.delete(e.id)) toRemove.push(e.id);
+        continue;
+      }
       const mine = byId.get(e.id)?.updatedAt || deleted[e.id];
       const unsentHere = mine && mine !== sync.known[e.id]?.at;
       seen[e.id] = { at: e.at, rev: e.rev };
@@ -252,7 +275,7 @@
         deleted[e.id] = e.at;
       }
     }
-    if (!Object.keys(seen).length) return false;
+    if (!Object.keys(seen).length && !toRemove.length) return false;
     store.expenses = [...byId.values()];
     store.meta.expDeleted = deleted;
     await Promise.all([store.db.save(toSave), ...toRemove.map((id) => store.db.remove(id)), store.db.setMeta('expDeleted', deleted)]);
@@ -358,7 +381,7 @@
   /** Links the old December expenses to their bookings (see RELINK_MONTH). Every device does the same, so they agree. */
   async function relinkOldMonthly() {
     const cutoff = Date.parse(RELINK_BEFORE);
-    const old = store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(RELINK_MONTH) && Date.parse(e.updatedAt) < cutoff);
+    const old = store.expenses.filter((e) => isMonthly(e) && e.kind === 'loan' && e.date.startsWith(RELINK_MONTH) && Date.parse(e.updatedAt) < cutoff);
     let moved = 0;
     for (const e of old) {
       const b = bookingForDay(e.date);
@@ -391,7 +414,7 @@
   function csvText() {
     const rows = datedExpenses().sort(byExpenseDate).map((e) => {
       const b = e.bookingId ? findBooking(e.bookingId) : null;
-      return [e.date, categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : 'Monthly')];
+      return [e.date, categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by the owner')];
     });
     const lines = [['Date', 'Category', 'Amount', 'Paid back', 'Note', 'Booking'], ...rows].map((row) => row.map(csvCell).join(','));
     return '﻿' + lines.join('\r\n') + '\r\n';
@@ -419,7 +442,7 @@
     }
     const version = Number(data.dataVersion) || 1;
     if (version > DATA_VERSION) return { error: 'This backup is from a newer app. Close the app and open it twice, then try again.' };
-    const expenses = data.expenses.map((e) => normalizeExpense(e && migrate(e, version))).filter(Boolean);
+    const expenses = data.expenses.map((e) => normalizeExpense(e && migrate(e, version))).filter((x) => x && mayKeep(x));
     return expenses.length ? { expenses } : { error: 'There are no expenses in this file.' };
   }
 
@@ -469,11 +492,15 @@
       e.note ? h('span', { class: 'card-guests' }, e.note) : null);
   }
 
-  // ---------------------------------------------------------------- monthly expenses (box above the calendar, its page)
+  /** One line of a list: what, small text under it, amount. */
+  const line = (what, small, amount, cls, onclick) => h('button', { type: 'button', class: 'hist-line', onclick },
+    h('span', { class: 'hist-what' }, what, h('small', null, small)), h('b', { class: cls }, amount));
 
-  /** Above the calendar grid: the total of the month's own expenses in one slim box; tap it to see and add them. */
+  // ---------------------------------------------------------------- monthly expenses: the owner's own money (her page only)
+
+  /** Above the calendar grid: the month's total of what she paid with her own money; tap it to see and add. */
   function calTop(month) {
-    const total = sum(monthlyOf(month));
+    const total = sum(ownOf(month));
     return h('button', { type: 'button', class: 'card month-box', onclick: () => go({ name: 'monthExpenses', month }),
       'aria-label': `Monthly expenses, ${monthName(month)}: ${fullMoney(total)}` },
     h('span', { class: 'month-box-label' }, 'Monthly expenses'),
@@ -481,46 +508,76 @@
     h('span', { class: 'month-box-go', 'aria-hidden': 'true' }, '›'));
   }
 
-  /** The page of the box: ALL monthly expenses as boxes (what is still to pay back first), the same as Peace sees, but she can
-   *  tap one to change it. `month` is only where a new one starts. */
+  /** The page of the box: the expenses of that month, one row each, newest day first. */
   function monthExpensesScreen() {
     const { month } = state.screen;
-    const list = monthlyAll().map(asExtra);
+    const list = ownOf(month);
     return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
-      h('p', { class: 'muted' }, 'Costs paid first and paid back little by little from the fund.'),
-      extraOpenList(list, editExtra),
-      button('Add a monthly expense', () => openExpense(null, '', month), 'primary'),
-      h('p', { class: 'muted' }, 'An expense for one booking: open that booking and add it there.'),
-      extraHistoryButton(list, () => go({ name: 'monthExpensesHistory', month })))];
+      h('p', { class: 'muted' }, 'Paid with your own money (wifi, allowance...). They come off your profit. Only you see them.'),
+      h('div', { class: 'totals' }, tile(monthName(month), fullMoney(sum(list)))),
+      button('Add a monthly expense', () => openExpense(null, { kind: 'own', month }), 'primary'),
+      list.length ? list.map((e) => line(e.note || 'Expense', dayLabel(e.date), chartMoney(e.amount), 'out', () => openExpense(e)))
+        : h('p', { class: 'muted' }, 'Nothing in this month yet.'))];
+  }
+
+  // ---------------------------------------------------------------- the Funds tab (decision 86)
+  // Money in: booking expenses of the kind "Funds". Money out: costs paid by the fund, and paybacks of costs the owner paid first.
+
+  /** A titled list that shows the first LINES lines until "Show all" is tapped. */
+  function fundList(key, title, note, lines) {
+    const shown = showAll[key] ? lines : lines.slice(0, LINES);
+    return chartCard(title, note, shown.length ? shown : h('p', { class: 'chart-note' }, 'Nothing yet.'),
+      shown.length < lines.length ? button(`Show all (${lines.length})`, () => { showAll[key] = true; redrawKeepingPlace(); }, 'secondary') : null);
+  }
+
+  function fundsScreen() {
+    const f = fundFigures();
+    const owed = loans().map(asExtra);
+    return [header('Funds'), h('main', { class: 'funds' },
+      h('section', { class: 'fund-hero' + (f.balance < 0 ? ' low' : '') },
+        h('small', null, 'In the fund now'), h('b', null, fullMoney(f.balance)),
+        h('span', null, `Started with ${fullMoney(FUND_OPENING)} on ${dayLabel(FUND_START, true)}`)),
+      h('div', { class: 'totals' }, tile('Put in', chartMoney(f.putIn)), tile('Spent', chartMoney(f.spent)), tile('Paid back', chartMoney(f.back))),
+      button('Add an expense', () => openExpense(null, { kind: 'fund' }), 'primary'),
+      chartCard('To pay back to the owner', 'The owner paid these first. Tap one to write what was paid back.', extraOpenList(owed, editExtra)),
+      fundList('outs', 'Spent from the fund', 'Costs that are not for a booking. Tap one to change it.',
+        f.outs.map((e) => line(e.note || 'Expense', monthName(e.date.slice(0, 7)), '−' + chartMoney(e.amount), 'out', () => openExpense(e)))),
+      fundList('ins', 'Put in from bookings', 'The "Funds" expenses of the bookings. Tap one to open its booking.',
+        f.ins.map((e) => {
+          const b = findBooking(e.bookingId);
+          return line(b.clientName || b.service, dayLabel(b.startDate, true), '+' + chartMoney(e.amount), 'in',
+            () => go({ name: 'detail', id: b.id, from: 'funds' }));
+        })),
+      extraHistoryButton(owed, () => go({ name: 'fundHistory' })))];
   }
 
   const editExtra = (x) => openExpense(store.expenses.find((e) => e.id === x.id));
 
   /** The history of fully paid back costs: small lines, tap one to check or change it. */
-  function monthHistoryScreen() {
-    return extraHistoryPage(monthlyAll().map(asExtra), editExtra, () => go({ name: 'monthExpenses', month: state.screen.month }));
-  }
+  const fundHistoryScreen = () => extraHistoryPage(loans().map(asExtra), editExtra, () => go({ name: 'funds' }));
 
   // ---------------------------------------------------------------- add / edit form
 
-  /** `month` = the month a new monthly expense belongs to (it has no day of its own). An expense of a booking gets the
-   *  question "For which booking?"; a monthly one only "Month" (decision 61). */
-  function openExpense(expense, bookingId = '', month = state.today.slice(0, 7)) {
-    draft = expense ? { ...expense, amountText: String(expense.amount), paidBackText: expense.paidBack ? String(expense.paidBack) : '',
+  /** A new expense is for a booking (`bookingId`), for the Funds section (`kind` 'fund' or 'loan', it has a month) or the owner's
+   *  own (`kind` 'own', it has a day). Only an expense of a booking gets the question "For which booking?" (decision 61). */
+  function openExpense(expense, { bookingId = '', kind = 'fund', month = state.today.slice(0, 7) } = {}) {
+    draft = expense ? { ...expense, amountText: String(expense.amount), paidBackText: expense.kind === 'loan' && expense.paidBack ? String(expense.paidBack) : '',
       newCategory: '', month: dated(expense).date.slice(0, 7) }
-      : { id: '', date: '', amountText: '', paidBackText: '', category: CATEGORIES[0], newCategory: '', note: '', bookingId, month };
-    if (draft.category === EXTRA) draft.category = 'Other';       // chosen again if she moves it to a booking
+      : { id: '', date: kind !== 'own' ? '' : month === state.today.slice(0, 7) ? state.today : month + '-01', amountText: '', paidBackText: '',
+        category: CATEGORIES[0], newCategory: '', note: '', bookingId, kind, month };
+    if ([EXTRA, OWN].includes(draft.category)) draft.category = 'Other';       // chosen again if it is moved to a booking
     draft.forBooking = Boolean(findBooking(draft.bookingId));
-    go({ name: 'expenseForm', back: state.screen });          // where to go back to: the booking page or the month's page
+    if (draft.forBooking) draft.kind = 'fund';                // the first choice if it is moved out of its booking
+    go({ name: 'expenseForm', back: state.screen });          // where to go back to: the booking page, Funds or the month's page
   }
 
-  /** Back to where the form was opened; a monthly expense moved to another month opens that month's page. */
+  /** Back to where the form was opened; an own expense moved to another month opens that month's page. */
   const backTarget = () => {
     const back = state.screen.back || { name: 'calendar' };
-    return back.name === 'monthExpenses' && draft && !findBooking(draft.bookingId) ? { ...back, month: draft.month } : back;
+    return back.name === 'monthExpenses' && draft && isDate(draft.date) ? { ...back, month: draft.date.slice(0, 7) } : back;
   };
 
-  /** The months offered for a monthly expense: a year back and a year ahead (and its own month, if further). */
+  /** The months offered for a cost of the Funds section: a year back and a year ahead (and its own month, if further). */
   function monthOptions(current) {
     const now = state.today.slice(0, 7);
     const list = [];
@@ -548,24 +605,39 @@
     const newCategory = d.category === NEW_OPTION
       ? h('input', { id: 'f-newCategory', type: 'text', placeholder: 'Category name', value: d.newCategory,
         oninput: (e) => { d.newCategory = e.target.value; } }) : null;
-    const bookingSelect = h('select', { id: 'f-booking', value: d.bookingId, onchange: (e) => { d.bookingId = e.target.value; render(); } },
-      h('option', { value: '' }, 'Monthly expense (no booking)'),
-      d.bookingId && !findBooking(d.bookingId) ? h('option', { value: d.bookingId }, 'A booking that was removed') : null,
-      bookings.map((b) => h('option', { value: b.id }, bookingLabel(b))));
+    const booking = findBooking(d.bookingId);
+    const own = !booking && d.kind === 'own';
+    const NO_BOOKING = '#own';                              // value of the choice "my own money" (the owner's page only)
+    const bookingSelect = h('select', { id: 'f-booking', value: d.bookingId || (own ? NO_BOOKING : ''), onchange: (ev) => {
+      const { value } = ev.target;
+      d.bookingId = value === NO_BOOKING ? '' : value;
+      d.kind = value === NO_BOOKING ? 'own' : 'fund';
+      render();
+    } },
+    h('option', { value: '' }, 'No booking: Funds section'),
+    OWNER ? h('option', { value: NO_BOOKING }, 'No booking: Monthly expenses (own money)') : null,
+    bookings.map((b) => h('option', { value: b.id }, bookingLabel(b))));
+    const payer = (kind, label) => button(label, () => { d.kind = kind; render(); }, d.kind === kind ? 'active' : '',
+      { 'aria-pressed': String(d.kind === kind) });
     return [header(d.id ? 'Edit expense' : 'New expense', () => go(back)), h('main', { class: 'form' },
-      // no date: an expense for a booking sits on the booking's start date, a monthly expense belongs to its month
+      // no date for a booking's expense (it sits on the booking's start date) nor for the Funds section (only a month)
       field('Amount (TZS)', h('input', { id: 'f-amount', type: 'text', inputmode: 'numeric', autocomplete: 'off',
-        placeholder: 'e.g. 45000 or 45k', value: d.amountText, oninput: (e) => { d.amountText = e.target.value; } }),
+        placeholder: 'e.g. 45000 or 45k', value: d.amountText, oninput: (ev) => { d.amountText = ev.target.value; } }),
       h('div', { class: 'error', id: 'e-amount' })),
-      // a monthly expense has no category (it is always Extra expenses) but is paid back little by little (decision 79)
-      findBooking(d.bookingId) ? field('Category', select, newCategory) : field('Paid back so far (TZS)',
+      booking ? field('Category', select, newCategory) : null,
+      booking || own ? null : field('Who paid?', h('div', { class: 'segment payer' }, payer('fund', 'The fund'), payer('loan', 'The owner')),
+        h('p', { class: 'muted' }, d.kind === 'fund' ? 'It comes off the fund now.' : 'The fund has to pay it back to the owner.')),
+      booking || d.kind !== 'loan' ? null : field('Paid back so far (TZS)',
         h('input', { id: 'f-paidBack', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 0 or 100k',
-          value: d.paidBackText, oninput: (e) => { d.paidBackText = e.target.value; } }),
-      [h('div', { class: 'error', id: 'e-paidBack' }), button('All paid back', paidBackAll, 'secondary')]),
-      d.forBooking ? field('For which booking?', bookingSelect, findBooking(d.bookingId)
+          value: d.paidBackText, oninput: (ev) => { d.paidBackText = ev.target.value; } }),
+        [h('div', { class: 'error', id: 'e-paidBack' }), button('All paid back', paidBackAll, 'secondary')]),
+      d.forBooking ? field('For which booking?', bookingSelect, booking
         ? h('p', { class: 'muted' }, 'It is counted on the day this booking starts.') : null) : null,
-      findBooking(d.bookingId) ? null : field('Month', monthSelect(d)),
-      field('Note', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note, oninput: (e) => { d.note = e.target.value; } })),
+      own ? field('Day', h('input', { id: 'f-day', type: 'date', value: d.date, onchange: (ev) => { d.date = ev.target.value; } }),
+        h('div', { class: 'error', id: 'e-day' })) : null,
+      booking || own ? null : field('Month', monthSelect(d)),
+      field(booking ? 'Note' : 'What for?', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note,
+        placeholder: own ? 'e.g. Wifi' : booking ? '' : 'e.g. Umeme', oninput: (ev) => { d.note = ev.target.value; } })),
       d.id ? button('Delete this expense', confirmDeleteExpense, 'danger-outline') : null),
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
   }
@@ -582,11 +654,13 @@
     const d = draft;
     const amount = parseMoney(d.amountText);
     const booking = findBooking(d.bookingId);
+    const own = !booking && d.kind === 'own';
     if (booking) d.date = booking.startDate;
-    else if (!(d.date || '').startsWith(d.month)) d.date = d.month + '-01';       // a monthly expense: its month is what counts
+    else if (!own && !(d.date || '').startsWith(d.month)) d.date = d.month + '-01';       // Funds section: its month is what counts
     if (!(amount > 0)) { document.getElementById('e-amount').textContent = 'Write the amount, for example 45000 or 45k.'; return; }
+    if (own && !isDate(d.date)) { document.getElementById('e-day').textContent = 'Choose the day.'; return; }
     let paidBack = 0;
-    if (!booking) {
+    if (!booking && d.kind === 'loan') {
       paidBack = parseMoney(d.paidBackText) || 0;
       const problem = Number.isNaN(parseMoney(d.paidBackText)) ? 'Write the money paid back in numbers, for example 100k.'
         : paidBack > amount ? 'Paid back cannot be more than the amount.' : '';
@@ -594,10 +668,11 @@
     }
     let category = d.category === NEW_OPTION ? cleanText(d.newCategory) || 'Other' : d.category;
     category = categoryOptions().find((o) => o.toLowerCase() === category.toLowerCase()) || category;   // 'household' = 'Household'
-    if (!booking) category = EXTRA;                                // every monthly expense is Extra expenses
-    else if (category.toLowerCase() === EXTRA.toLowerCase()) category = 'Other';
+    category = fundsName(category);
+    if (!booking) category = own ? OWN : EXTRA;
+    else if ([EXTRA, OWN].some((c) => c.toLowerCase() === category.toLowerCase())) category = 'Other';
     const now = new Date().toISOString();
-    const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, paidBackBase: d.paidBackBase, category, note: d.note, bookingId: d.bookingId,
+    const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, paidBackBase: d.paidBackBase, category, note: d.note, bookingId: booking || d.kind === 'loan' ? d.bookingId : '', kind: booking ? 'loan' : d.kind,
       createdAt: d.createdAt || now, updatedAt: now });
     try {
       await saveExpense(expense);
@@ -612,13 +687,13 @@
     const back = backTarget();
     draft = null;
     go(back);
-    toast(!expense.bookingId && expense.paidBack >= expense.amount ? 'Saved. Moved to history' : 'Saved');
+    toast(!booking && expense.kind === 'loan' && expense.paidBack >= expense.amount ? 'Saved. Moved to history' : 'Saved');
   }
 
   async function confirmDeleteExpense() {
     const d = draft;
     const booking = findBooking(d.bookingId);
-    const ok = await ask('Delete this expense?', `${fullMoney(d.amount)} · ${booking ? d.category : EXTRA} · ${booking ? dayLabel(booking.startDate) : monthName(d.month)}`,
+    const ok = await ask('Delete this expense?', `${fullMoney(d.amount)} · ${booking ? d.category : d.note || (d.kind === 'own' ? OWN : EXTRA)} · ${booking ? dayLabel(booking.startDate) : monthName(d.month)}`,
       [{ label: 'Yes, delete', value: true, cls: 'danger' }]);
     if (!ok) return;
     await deleteExpense(d.id);
@@ -639,10 +714,10 @@
       h('h2', null, 'Expenses'),
       list.length ? [
         OWNER ? h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
-          tile('Profit', chartMoney(received - fundShare(b) - spent)))
+          tile('Profit', chartMoney(received - spent)))
           : h('div', { class: 'totals' }, tile('Spent', chartMoney(spent))),
         list.map(expenseCard)] : h('p', { class: 'chart-note' }, 'No expenses for this booking yet.'),
-      button('Add an expense for this booking', () => openExpense(null, b.id, b.startDate.slice(0, 7)), 'secondary'));
+      button('Add an expense for this booking', () => openExpense(null, { bookingId: b.id, month: b.startDate.slice(0, 7) }), 'secondary'));
   }
 
   /** The second bar of the villa's Money chart: what was spent in each month. */
@@ -656,13 +731,14 @@
   function charts({ stats, chosen, span }) {
     if (!OWNER) return null;                       // the workers see the villa's charts only (Paid to shows what Peace received)
     const all = datedExpenses();                  // an expense of a booking counts in the month the booking starts
-    // The profit of a month: what was received, minus its bookings' expenses, minus its monthly expenses.
+    // The profit of a month: received, minus its bookings' expenses (with what goes to Funds), minus the owner's own monthly
+    // expenses, minus what she paid first and the fund has not paid back yet.
     const rows = stats.rows.map((r) => {
       const inMonth = all.filter((e) => e.date.startsWith(r.month));
-      const monthly = sumNet(inMonth.filter(isMonthly));          // only the part not paid back yet (decision 81)
+      const monthly = sum(inMonth.filter(isOwn));
+      const owed = sumNet(inMonth.filter((e) => isMonthly(e) && !isOwn(e)));       // only the part not paid back yet (decision 81)
       const booking = sum(inMonth.filter((e) => !isMonthly(e)));
-      const fund = fundOfMonth(r.month);
-      return { ...r, booking, monthly, fund, real: r.received - fund - booking - monthly };
+      return { ...r, booking, monthly, owed, real: r.received - booking - monthly - owed };
     });
     const shown = chosen ? rows.filter((r) => r.month === chosen.month) : rows;
     const inView = all.filter((e) => shown.some((r) => e.date.startsWith(r.month)));
@@ -670,19 +746,19 @@
     const real = total('real');
     const legend = (cls, text) => h('span', null, h('i', { class: 'key-box ' + cls, 'aria-hidden': 'true' }), text);
 
-    // One bar per month, as tall as the money received, split into what is left and the two kinds of expense.
+    // One bar per month, as tall as the money received, split into what is left and the three kinds of expense.
     const profitChart = barChart({
-      rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.fund + r.booking + r.monthly, r.received))), 100000), fmt: chartMoney,
-      parts: (r) => [[Math.max(0, r.real), 'bar-real'], [r.fund, 'bar-fund'], [r.booking, 'bar-exp-book'], [r.monthly, 'bar-exp-month']],
+      rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.booking + r.monthly + r.owed, r.received))), 100000), fmt: chartMoney,
+      parts: (r) => [[Math.max(0, r.real), 'bar-real'], [r.booking, 'bar-exp-book'], [r.monthly, 'bar-exp-month'], [r.owed, 'bar-owed']],
       note: (r) => ({ text: chartMoney(r.real), cls: r.real < 0 ? 'loss' : '' }),
-      label: (r) => `${monthName(r.month)}: raw profit ${fullMoney(r.received)}, fund ${fullMoney(r.fund)}, booking expenses ${fullMoney(r.booking)}, `
-        + `monthly expenses ${fullMoney(r.monthly)}, real profit ${fullMoney(r.real)}`,
+      label: (r) => `${monthName(r.month)}: raw profit ${fullMoney(r.received)}, booking expenses ${fullMoney(r.booking)}, `
+        + `monthly expenses ${fullMoney(r.monthly)}, not paid back yet ${fullMoney(r.owed)}, real profit ${fullMoney(r.real)}`,
       caption: 'Real profit per month',
     });
 
     // Expenses by category: one bar per month, a colour for each kind chosen (Extra expenses to start with). The bar of Extra
-    // expenses is split in two: what was paid back already (the kind's colour) and what is still to be returned (red, decision 80).
-    const kinds = unique([EXTRA, ...categoryOptions()]).map((name) => ({ name, total: sum(all.filter((e) => categoryOf(e) === name)) }))
+    // expenses is split in two: what the fund paid or paid back already (the kind's colour) and what is still to be returned (red, decision 80).
+    const kinds = unique([EXTRA, OWN, ...categoryOptions()]).map((name) => ({ name, total: sum(all.filter((e) => categoryOf(e) === name)) }))
       .filter((c) => c.total > 0).sort((a, b) => b.total - a.total).map((c) => c.name);
     let picked = (kindsPicked || [DEFAULT_KIND]).filter((k) => kinds.includes(k));
     if (!picked.length && kinds.length) picked = [kinds[0]];
@@ -714,13 +790,13 @@
     const owedInView = owedOf(kindIn(inView, EXTRA));
 
     return [
-      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. The money put into the fund is not yours, and monthly expenses count only the part not paid back yet.',
+      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. What you paid first for the villa only counts until the fund pays you back.',
         profitChart,
-        h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-fund', 'Put into the fund'), legend('bar-exp-book', 'Booking expenses'),
-          legend('bar-exp-month', 'Monthly expenses')),
+        h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-exp-book', 'Booking expenses'),
+          legend('bar-exp-month', 'Monthly expenses'), legend('bar-owed', 'Not paid back yet')),
         h('p', { class: 'part' }, span),
-        h('div', { class: 'totals' }, tile('Raw profit', chartMoney(total('received'))), tile('Put into the fund', chartMoney(total('fund')))),
-        h('div', { class: 'totals' }, tile('Booking expenses', chartMoney(total('booking'))), tile('Monthly expenses', chartMoney(total('monthly')))),
+        h('div', { class: 'totals' }, tile('Raw profit', chartMoney(total('received'))), tile('Booking expenses', chartMoney(total('booking')))),
+        h('div', { class: 'totals' }, tile('Monthly expenses', chartMoney(total('monthly'))), tile('Not paid back yet', chartMoney(total('owed')))),
         h('p', { class: 'real-profit' + (real < 0 ? ' loss' : '') }, h('small', null, 'Real profit'), h('b', null, fullMoney(real)))),
       chartCard('Expenses by category', 'Choose the kinds to see together.',
         kinds.length ? [
@@ -728,7 +804,7 @@
             'filter' + (picked.includes(name) ? ' active' : ''), { 'aria-pressed': String(picked.includes(name)) }))),
           kindChart,
           h('div', { class: 'legend' }, picked.map((k, i) => (k === EXTRA
-            ? [legend(colour(i), 'Extra expenses (paid back)'), legend('bar-owed', 'Still to be returned')] : legend(colour(i), k)))),
+            ? [legend(colour(i), 'Extra expenses (paid by the fund)'), legend('bar-owed', 'Still to be returned')] : legend(colour(i), k)))),
           h('p', { class: 'part' }, span),
           h('div', { class: 'totals kinds' }, picked.map((k, i) => (k === EXTRA
             ? [tile(k, chartMoney(kindTotals[i])), tile('Still to be returned', chartMoney(owedInView))] : tile(k, chartMoney(kindTotals[i]))))),
@@ -815,22 +891,22 @@
     dbName: OWNER ? 'shubbys_villa_ext' : undefined,     // the owner's page has its own copy of the bookings: NEVER rename
     title: OWNER ? "Shubby's Villa +" : undefined,
     formScreens: ['expenseForm'],
-    screens: { expenseForm: expenseFormScreen, monthExpenses: monthExpensesScreen, monthExpensesHistory: monthHistoryScreen },
+    screens: { expenseForm: expenseFormScreen, funds: fundsScreen, fundHistory: fundHistoryScreen,
+      ...(OWNER ? { monthExpenses: monthExpensesScreen } : {}) },
     afterSync,
     formValues,
     formField,
     formErrors,
     afterSave,
-    overall: ({ received }) => {                  // the Overall card of Charts (owner only): expenses, fund and the profit so far
+    overall: ({ received }) => {                  // the Overall card of Charts (owner only): expenses and the profit so far
       if (!OWNER) return null;
       const spent = sumNet(store.expenses);
-      const fund = state.bookings.reduce((n, b) => n + fundShare(b), 0);
-      const real = received - spent - fund;
-      return [h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Put into the fund', chartMoney(fund))),
-        h('div', { class: 'totals' }, tile('Real profit', chartMoney(real)), tile('Margin', received > 0 ? Math.round(real / received * 100) + '%' : '–'))];
+      const real = received - spent;
+      return [h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Real profit', chartMoney(real)),
+        tile('Margin', received > 0 ? Math.round(real / received * 100) + '%' : '–'))];
     },
-    fundPaidBack,
-    calTop,
+    calTop: OWNER ? calTop : undefined,
+    backupReminder: OWNER,                        // the workers make a backup when they want; nothing asks them to (decision 86)
     // One red triangle: on the first day of a booking that has expenses (the check-in day of a sleep-over).
     dayMark: (day) => (state.bookings.some((b) => b.startDate === day && expensesOf(b.id).length)
       ? h('i', { class: 'exp-mark', 'aria-hidden': 'true' }) : null),
@@ -842,7 +918,7 @@
     moneySide,
     backup,
     banners: () => (expStatus.state === 'denied' ? h('div', { class: 'banner' },
-      h('span', null, 'The expenses are not shared with the other devices yet. Tell Jon.')) : backupIsOld() ? h('div', { class: 'banner' },
+      h('span', null, 'The expenses are not shared with the other devices yet. Tell Jon.')) : OWNER && backupIsOld() ? h('div', { class: 'banner' },
       h('span', null, store.meta.lastBackup ? 'No backup of your expenses for over 30 days.' : 'No backup of your expenses yet.'),
       button('Backup now', exportExpenses, 'small')) : null),
   };

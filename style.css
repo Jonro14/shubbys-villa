@@ -137,6 +137,9 @@ body.with-tabs main { padding-bottom: calc(var(--tabs) + 100px); }
 .tab-list .tab-icon::before { left: 3px; right: 3px; top: 4px; height: 2px; box-shadow: 0 5px 0 currentColor; }
 .tab-calendar .tab-icon::before { left: 0; right: 0; top: 3px; height: 2px; }
 .tab-calendar .tab-icon::after { left: 4px; top: 9px; width: 4px; height: 4px; }
+/* Funds: a wallet */
+.tab-funds .tab-icon::before { left: 0; right: 0; top: 2px; height: 2px; }
+.tab-funds .tab-icon::after { right: -2px; top: 6px; width: 9px; height: 8px; box-sizing: border-box; border: 2px solid currentColor; border-radius: 3px 0 0 3px; background: none; }
 .tab-charts .tab-icon {
   background:
     linear-gradient(currentColor, currentColor) 2px 100% / 3px 5px no-repeat,
@@ -509,7 +512,7 @@ main.form { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
 .hist-what { min-width: 0; overflow-wrap: anywhere; }
 .hist-what small { display: block; color: var(--muted); font-size: 13px; }
 .hist-line b { flex: none; color: var(--paid); }
-/* Monthly costs to pay back: the slim box above the calendar and the boxes of the list. */
+/* The slim box above the calendar (owner's page) and the boxes of the costs to pay back (Funds). */
 .card.month-box { flex-direction: row; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; padding: 6px 12px 6px 14px; }
 .month-box-label { flex: 1; min-width: 0; font-weight: 700; }
 .month-box .badge { margin-left: 0; }
@@ -520,9 +523,8 @@ main.form { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
 .totals .owed small, .totals .settled small { color: inherit; }
 .extra-bar { display: block; height: 8px; border-radius: 4px; background: var(--soft); overflow: hidden; }
 .extra-bar i { display: block; height: 100%; background: var(--c-paid); }
-/* The Emergency + umeme fund: the Funds tab and the group of fields in a booking. */
-.fund-group { margin: 14px 0 6px; padding: 8px 14px 4px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
-.fund-group h3 { margin: 6px 0 0; font-size: 19px; color: var(--accent); }
+/* The Funds tab and the form of its expenses. */
+.payer .btn.active { background: var(--accent); color: var(--accent-text); }
 .fund-hero { display: flex; flex-direction: column; gap: 2px; margin-top: 12px; padding: 18px 16px; border-radius: 18px; background: var(--paid-bg); color: var(--paid); }
 .fund-hero small { font-size: 15px; font-weight: 700; }
 .fund-hero b { font-size: 38px; line-height: 1.15; }
