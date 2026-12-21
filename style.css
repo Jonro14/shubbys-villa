@@ -279,13 +279,17 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .card.cancelled { background: transparent; border-style: dashed; }
 .card.cancelled .card-date, .card.cancelled .card-name { color: var(--muted); }
 .cancel-note { margin: 12px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--unknown-bg); color: var(--unknown); font-weight: 600; }
-.svc-gathering { background: #8a5a14; }
-.svc-malazi { background: #2f5f8f; }
-.svc-bridal { background: #8e3d73; }
-.svc-party { background: #6b45a3; }
-.svc-birthday { background: #b0432c; }
-.svc-baby-shower { background: #176d6a; }
-.svc-airbnb { background: #c42a66; }
+.svc-gathering { --svc: #8a5a14; background: #8a5a14; }
+.svc-malazi { --svc: #2f5f8f; background: #2f5f8f; }
+.svc-bridal { --svc: #8e3d73; background: #8e3d73; }
+.svc-party { --svc: #6b45a3; background: #6b45a3; }
+.svc-birthday { --svc: #b0432c; background: #b0432c; }
+.svc-baby-shower { --svc: #176d6a; background: #176d6a; }
+.svc-airbnb { --svc: #c42a66; background: #c42a66; }
+.svc-own0 { --svc: #6b7280; background: #6b7280; }
+.svc-own1 { --svc: #4c8c2b; background: #4c8c2b; }
+.svc-own2 { --svc: #d9a21b; background: #d9a21b; }
+.svc-own3 { --svc: #2a9d9d; background: #2a9d9d; }
 
 .empty { padding: 40px 8px; text-align: center; color: var(--muted); }
 
@@ -394,7 +398,6 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .legend i.key-box.bar-days { background: var(--accent); }
 .legend i.key-box.bar-both { background: var(--both); }
 .legend i.key-box.bar-cancel { background: var(--cancel); }
-.legend i.key-before { width: 3px; height: 14px; border-radius: 1px; background: var(--text); }
 
 .hrow { margin-top: 12px; }
 .hrow-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -404,11 +407,16 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 .hbar { display: block; width: 100%; height: 10px; margin-top: 4px; }
 .hbar .track { fill: var(--soft); }
 .hbar .fill { fill: var(--accent); }
-.hbar .before { fill: var(--text); }
-.metric { margin-top: 4px; }
-.metric .hbar { margin-top: 2px; }
-.metric small { margin-top: 0; }
-.charts .chart-card .cal-head { margin-top: 6px; }
+/* Services: a circle and its key. */
+.donut-row { display: flex; align-items: center; gap: 18px; margin-top: 10px; }
+.donut { flex: none; width: 136px; height: 136px; }
+.slice { fill: none; stroke: var(--svc); stroke-width: 6; }
+.donut-n { font-size: 9px; font-weight: 700; fill: var(--text); }
+.donut-word { font-size: 4px; fill: var(--muted); }
+.donut-key { flex: 1; min-width: 0; }
+.donut-key div { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 16px; }
+.donut-key i { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+.donut-key span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* ---------- detail ---------- */
 

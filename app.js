@@ -410,8 +410,6 @@ const state = {
   calDay: todayStr(),
   chartStart: '',                       // first month of the year view ('' = this year)
   chartShift: 0,                        // 6 months view: how many months with bookings it is moved from the default
-  svcWhole: false,                      // Services: false = one month (svcMonth), true = the whole chart view
-  svcMonth: '',                         // Services month ('' = this month)
   chartSpan: 6,                         // months in the view: 6, or 12 = the calendar year
   chartMonth: null,                     // chosen month ('' = none, null = not chosen yet: this month)
   draft: null,
@@ -717,9 +715,10 @@ function addButton() {
 
 // ---------------------------------------------------------------- shared pieces
 
+const serviceClass = (service) => 'svc-' + (SERVICES.includes(service) ? service.toLowerCase().replace(/\s/g, '-') : 'other');
+
 function serviceTag(service) {
-  const known = SERVICES.includes(service) ? service.toLowerCase().replace(/\s/g, '-') : 'other';
-  return h('span', { class: `tag svc-${known}` }, service);
+  return h('span', { class: 'tag ' + serviceClass(service) }, service);
 }
 
 function badge(b) {
@@ -1135,7 +1134,7 @@ function chartStats(months) {
     }
     if (!cancelled && isStay(b) && price > 0) stays.push(b);
     const svc = services.get(b.service) || { service: b.service, bookings: 0, nights: 0, days: 0, price: 0 };
-    svc.bookings++;
+    if (!cancelled) svc.bookings++;
     svc.price += price * part;
     if (!cancelled && isStay(b)) svc.nights += Math.round(part * dayCount(b));
     else if (!cancelled) svc.days += 1;
@@ -1237,12 +1236,34 @@ function redrawKeepingPlace() {
 }
 
 /** A bar made of a track and a fill, `part` = 0..1. `before` (0..1) draws a thin marker: the earlier period. */
-function hBar(part, cls = 'fill', before) {
+function hBar(part, cls = 'fill') {
   const width = part > 0 ? Math.max(2, Math.min(100, part * 100)) : 0;
   return svg('svg', { class: 'hbar', viewBox: '0 0 100 10', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
     svg('rect', { class: 'track', width: 100, height: 10, rx: 1.4, ry: 5 }),
-    width ? svg('rect', { class: cls, width, height: 10, rx: 1.4, ry: 5 }) : null,
-    before > 0 ? svg('rect', { class: 'before', x: Math.min(before * 100, 99), width: 1, height: 10 }) : null);
+    width ? svg('rect', { class: cls, width, height: 10, rx: 1.4, ry: 5 }) : null);
+}
+
+/** A circle split by the share of the bookings of each service, with its key beside it. The percentages always add up to 100. */
+function serviceDonut(services) {
+  const list = services.filter((s) => s.bookings > 0).sort((a, b) => b.bookings - a.bookings || a.service.localeCompare(b.service));
+  const all = list.reduce((n, s) => n + s.bookings, 0);
+  let own = 0;                                             // services she typed herself take the spare colours in turn
+  const parts = list.map((s) => ({ name: s.service, n: s.bookings, exact: s.bookings / all * 100, percent: Math.floor(s.bookings / all * 100),
+    cls: SERVICES.includes(s.service) ? serviceClass(s.service) : 'svc-own' + own++ % 4 }));
+  const missing = 100 - parts.reduce((n, p) => n + p.percent, 0);
+  [...parts].sort((a, b) => (b.exact - b.percent) - (a.exact - a.percent)).slice(0, missing).forEach((p) => { p.percent++; });
+  let from = 0;
+  const slices = parts.map((p) => {
+    const length = Math.max(0.5, p.exact - (parts.length > 1 ? 0.7 : 0));       // a small gap between two slices
+    const slice = svg('circle', { class: 'slice ' + p.cls, cx: 21, cy: 21, r: 15.915, 'stroke-dasharray': `${length} ${100 - length}`, 'stroke-dashoffset': 25 - from });
+    from += p.exact;
+    return slice;
+  });
+  return h('div', { class: 'donut-row' },
+    svg('svg', { class: 'donut', viewBox: '0 0 42 42', role: 'img', 'aria-label': parts.map((p) => `${p.name} ${p.percent}%`).join(', ') }, slices,
+      svg('text', { class: 'donut-n', x: 21, y: 22, 'text-anchor': 'middle' }, String(all)),
+      svg('text', { class: 'donut-word', x: 21, y: 26.5, 'text-anchor': 'middle' }, all === 1 ? 'booking' : 'bookings')),
+    h('div', { class: 'donut-key' }, parts.map((p) => h('div', null, h('i', { class: p.cls, 'aria-hidden': 'true' }), h('span', null, p.name), h('b', null, p.percent + '%')))));
 }
 
 /** Rows with a bar: [{ label, value, text, sub }], the longest bar belongs to the biggest value. */
@@ -1385,40 +1406,7 @@ function chartsScreen() {
   const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.'
     + (state.chartSpan === 6 ? ' Only months with bookings are shown.' : ''));
 
-  // Services have their own period: one month (with a step to the others) or the whole view, against the one before it.
-  const svcMonth = state.svcMonth || nowMonth;
-  const svcMonths = state.svcWhole ? months : [svcMonth];
-  const beforeMonths = !state.svcWhole ? [addMonths(svcMonth, -1)] : state.chartSpan === 12 ? months.map((m) => addMonths(m, -12))
-    : active.slice(Math.max(0, startIdx - 6), startIdx);
-  const now = chartStats(svcMonths);
-  const before = beforeMonths.length ? chartStats(beforeMonths) : { services: [] };
-  const hasBefore = before.services.length > 0;
-  const svcName = state.svcWhole ? range : monthName(svcMonth);
-  const beforeName = state.svcWhole ? (state.chartSpan === 12 ? String(Number(first.slice(0, 4)) - 1)
-    : (beforeMonths.length ? `${shortMonthYear(beforeMonths[0])} – ${shortMonthYear(beforeMonths[beforeMonths.length - 1])}` : '')) : monthName(beforeMonths[0]);
-  const names = unique([...now.services, ...before.services].map((s) => s.service));
-  const none0 = { bookings: 0, nights: 0, days: 0, price: 0 };
-  const svcData = names.map((name) => ({ name, now: now.services.find((s) => s.service === name) || none0,
-    before: before.services.find((s) => s.service === name) || none0 }))
-    .filter((s) => s.now.bookings > 0)
-    .sort((a, b) => (b.now.nights + b.now.days) - (a.now.nights + a.now.days) || b.now.price - a.now.price);
-  const svcTop = Math.max(1, ...svcData.flatMap((s) => [s.now.nights, s.now.days, s.before.nights, s.before.days]));
-  const metric = (cls, value, earlier, unit) => (value || earlier ? h('div', { class: 'metric' },
-    hBar(value / svcTop, cls, hasBefore ? earlier / svcTop : 0),
-    h('small', null, count(value, unit) + (hasBefore ? ` · before: ${earlier}` : ''))) : null);
-  const services = svcData.map((s) => h('div', { class: 'hrow' },
-    h('div', { class: 'hrow-top' }, serviceTag(s.name), h('b', null, s.now.price ? chartMoney(s.now.price) : '–')),
-    metric('bar-nights', s.now.nights, s.before.nights, 'night'),
-    metric('bar-days', s.now.days, s.before.days, 'day')));
-  const svcPicker = [
-    h('div', { class: 'segment' },
-      button('One month', () => { state.svcWhole = false; redrawKeepingPlace(); }, state.svcWhole ? '' : 'active'),
-      button(state.chartSpan === 12 ? 'Whole year' : 'All 6 months', () => { state.svcWhole = true; redrawKeepingPlace(); },
-        state.svcWhole ? 'active' : '')),
-    state.svcWhole ? h('p', { class: 'part' }, svcName) : h('div', { class: 'cal-head' },
-      button('‹', () => { state.svcMonth = addMonths(svcMonth, -1); redrawKeepingPlace(); }, 'round', { 'aria-label': 'Earlier month' }),
-      h('h2', null, svcName),
-      button('›', () => { state.svcMonth = addMonths(svcMonth, 1); redrawKeepingPlace(); }, 'round', { 'aria-label': 'Later month' }))];
+  const now = chosen ? chartStats([chosen.month]) : stats;       // Services and Length follow the month chosen above, like the other cards
   // Length of a sleep-over: bookings with a price that touch the period, counted with their whole length.
   const lengths = now.stays.map((b) => ({ b, n: dayCount(b) }));
   const longest = lengths.reduce((best, x) => (!best || x.n > best.n ? x : best), null);
@@ -1471,13 +1459,10 @@ function chartsScreen() {
         h('p', { class: 'chart-note' }, 'Kept = the advances. Lost = the rest of the price, which does not come in.')]
         : none('No cancellations in these months.')),
 
-    chartCard('Services', 'Nights for sleep-overs, days for day bookings. The thin line is the period before.',
-      svcPicker,
-      h('div', { class: 'legend' }, key('bar-nights', 'Nights'), key('bar-days', 'Days'),
-        hasBefore ? h('span', null, h('i', { class: 'key-before', 'aria-hidden': 'true' }), beforeName) : null),
-      services.length ? services : none('Nothing booked in this period.')),
+    chartCard('Services', `${span}. Share of the bookings.`,
+      now.services.some((s) => s.bookings) ? serviceDonut(now.services) : none('Nothing booked in this period.')),
 
-    chartCard('Length of a sleep-over', `${svcName}. Sleep-overs with a price; blocked days are left out.`,
+    chartCard('Length of a sleep-over', `${span}. Sleep-overs with a price; blocked days are left out.`,
       lengths.length ? [
         h('div', { class: 'totals' }, tile('Sleep-overs', String(lengths.length)),
           tile('Average', nightsText(Math.round(average * 10) / 10)), tile('Longest', nightsText(longest.n))),
