@@ -35,7 +35,7 @@
   const OWN = 'Monthly expenses';                       // category of the owner's own-money expenses; not a choice
   const BACKUP_DAYS = 30;
   const KIND_COLOURS = 8;                                // colours for the kinds in Charts (bar-cat0..7), then they repeat
-  const DEFAULT_KIND = EXTRA;                            // the kind drawn at first
+  const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
   // One-time tidy (user, 2026-12-19): her December 2026 expenses typed as "expenses of the day" all belong to bookings. Each
   // expense of that month that is linked to no booking and was last changed before this version was published is linked to
   // the booking of its day (bookingForDay). Anything changed later is her choice and is never touched.
@@ -851,7 +851,7 @@
       caption: 'Real profit per month',
     });
 
-    // Expenses by category: one bar per month, a colour for each kind chosen (Extra expenses to start with). The bar of Extra
+    // Expenses by category: one bar per month, a colour for each kind chosen (Peace to start with). The bar of Extra
     // expenses is split in two: what the fund paid or paid back already (the kind's colour) and what is still to be returned (red, decision 80).
     const kinds = unique([EXTRA, OWN, ...categoryOptions()]).map((name) => ({ name, total: sum(all.filter((e) => categoryOf(e) === name)) }))
       .filter((c) => c.total > 0).sort((a, b) => b.total - a.total).map((c) => c.name);

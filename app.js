@@ -411,6 +411,8 @@ const state = {
   chartStart: '',                       // first month of the year view ('' = this year)
   chartShift: 0,                        // 6 months view: how many months with bookings it is moved from the default
   chartSpan: 6,                         // months in the view: 6, or 12 = the calendar year
+  svcMonth: '',                         // month of the Services circle, and of the Length one ('' = this month)
+  stayMonth: '',
   chartMonth: null,                     // chosen month ('' = none, null = not chosen yet: this month)
   draft: null,
   listScroll: 0,
@@ -1104,7 +1106,6 @@ function chartStats(months) {
     ids: new Set(), cancelled: new Set(), cancelDays: 0, kept: 0, lost: 0, length: monthLength(month), coming: month > nowMonth }));
   const byMonth = new Map(rows.map((r) => [r.month, r]));
   const services = new Map();
-  const people = new Map();
   const extras = new Map();
   const stays = [];                       // sleep-overs with a price: the average and the longest
   for (const b of state.bookings) {
@@ -1139,13 +1140,12 @@ function chartStats(months) {
     if (!cancelled && isStay(b)) svc.nights += Math.round(part * dayCount(b));
     else if (!cancelled) svc.days += 1;
     services.set(b.service, svc);
-    if (paid > 0) people.set(b.paidTo || 'Not set', (people.get(b.paidTo || 'Not set') || 0) + paid * part);
     const notes = cancelled ? '' : b.notes.toLowerCase();
     for (const [name, pattern] of EXTRAS) if (pattern.test(notes)) extras.set(name, (extras.get(name) || 0) + 1);
   }
   for (const r of rows) { r.price = Math.round(r.price); r.received = Math.round(r.received); r.kept = Math.round(r.kept); r.lost = Math.round(r.lost);
     r.due = r.price - r.received; }
-  return { rows, stays, services: [...services.values()], people: [...people].map(([name, money]) => ({ name, money })),
+  return { rows, stays, services: [...services.values()], 
     extras: [...extras].map(([name, n]) => ({ name, n })) };
 }
 
@@ -1243,27 +1243,56 @@ function hBar(part, cls = 'fill') {
     width ? svg('rect', { class: cls, width, height: 10, rx: 1.4, ry: 5 }) : null);
 }
 
-/** A circle split by the share of the bookings of each service, with its key beside it. The percentages always add up to 100. */
-function serviceDonut(services) {
-  const list = services.filter((s) => s.bookings > 0).sort((a, b) => b.bookings - a.bookings || a.service.localeCompare(b.service));
-  const all = list.reduce((n, s) => n + s.bookings, 0);
-  let own = 0;                                             // services she typed herself take the spare colours in turn
-  const parts = list.map((s) => ({ name: s.service, n: s.bookings, exact: s.bookings / all * 100, percent: Math.floor(s.bookings / all * 100),
-    cls: SERVICES.includes(s.service) ? serviceClass(s.service) : 'svc-own' + own++ % 4 }));
-  const missing = 100 - parts.reduce((n, p) => n + p.percent, 0);
-  [...parts].sort((a, b) => (b.exact - b.percent) - (a.exact - a.percent)).slice(0, missing).forEach((p) => { p.percent++; });
+/** Whole percentages of a list of numbers; they always add up to 100 (or are all 0). */
+function percents(numbers) {
+  const all = numbers.reduce((n, v) => n + v, 0);
+  if (!all) return numbers.map(() => 0);
+  const parts = numbers.map((v, i) => ({ i, exact: v / all * 100, whole: Math.floor(v / all * 100) }));
+  const missing = 100 - parts.reduce((n, p) => n + p.whole, 0);
+  [...parts].sort((a, b) => (b.exact - b.whole) - (a.exact - a.whole)).slice(0, missing).forEach((p) => { p.whole++; });
+  return parts.map((p) => p.whole);
+}
+
+/** One circle: groups = [{ name, cls }], numbers = how many of each. */
+function donut(groups, numbers, word) {
+  const all = numbers.reduce((n, v) => n + v, 0);
+  const whole = percents(numbers);
+  const several = numbers.filter((v) => v > 0).length > 1;
   let from = 0;
-  const slices = parts.map((p) => {
-    const length = Math.max(0.5, p.exact - (parts.length > 1 ? 0.7 : 0));       // a small gap between two slices
-    const slice = svg('circle', { class: 'slice ' + p.cls, cx: 21, cy: 21, r: 15.915, 'stroke-dasharray': `${length} ${100 - length}`, 'stroke-dashoffset': 25 - from });
-    from += p.exact;
+  const slices = groups.map((g, i) => {
+    if (!numbers[i]) return null;
+    const exact = numbers[i] / all * 100;
+    const length = Math.max(0.5, exact - (several ? 0.7 : 0));       // a small gap between two slices
+    const slice = svg('circle', { class: 'slice ' + g.cls, cx: 21, cy: 21, r: 15.915, 'stroke-dasharray': `${length} ${100 - length}`, 'stroke-dashoffset': 25 - from });
+    from += exact;
     return slice;
   });
-  return h('div', { class: 'donut-row' },
-    svg('svg', { class: 'donut', viewBox: '0 0 42 42', role: 'img', 'aria-label': parts.map((p) => `${p.name} ${p.percent}%`).join(', ') }, slices,
-      svg('text', { class: 'donut-n', x: 21, y: 22, 'text-anchor': 'middle' }, String(all)),
-      svg('text', { class: 'donut-word', x: 21, y: 26.5, 'text-anchor': 'middle' }, all === 1 ? 'booking' : 'bookings')),
-    h('div', { class: 'donut-key' }, parts.map((p) => h('div', null, h('i', { class: p.cls, 'aria-hidden': 'true' }), h('span', null, p.name), h('b', null, p.percent + '%')))));
+  return svg('svg', { class: 'donut', viewBox: '0 0 42 42', role: 'img',
+    'aria-label': groups.map((g, i) => (numbers[i] ? `${g.name} ${whole[i]}%` : '')).filter(Boolean).join(', ') || 'Nothing' },
+  svg('circle', { class: 'slice-none', cx: 21, cy: 21, r: 15.915 }), slices,
+  svg('text', { class: 'donut-n', x: 21, y: 22, 'text-anchor': 'middle' }, String(all)),
+  svg('text', { class: 'donut-word', x: 21, y: 26.5, 'text-anchor': 'middle' }, word + (all === 1 ? '' : 's')));
+}
+
+/** Two circles side by side, the month chosen with the arrows and everything, with one key for both.
+ *  groups = [{ name, cls, month, all }]; key = the state field of the month; more = extra lines of the key [name, month, all]. */
+function twoDonuts(groups, word, { key, month, first, last, more = [] }) {
+  const move = (n) => { state[key] = addMonths(month, n); redrawKeepingPlace(); };
+  const [inMonth, inAll] = [groups.map((g) => g.month), groups.map((g) => g.all)];
+  const [monthShare, allShare] = [percents(inMonth), percents(inAll)];
+  const row = (cls, name, a, b) => h('div', null, cls ? h('i', { class: cls, 'aria-hidden': 'true' }) : null, h('span', null, name), h('b', null, a), h('b', null, b));
+  return [
+    h('div', { class: 'cal-head' },
+      button('‹', () => move(-1), 'round', { 'aria-label': 'Earlier month', disabled: month <= first }),
+      h('h2', null, monthName(month)),
+      button('›', () => move(1), 'round', { 'aria-label': 'Later month', disabled: month >= last })),
+    h('div', { class: 'donut-row' },
+      h('figure', null, donut(groups, inMonth, word), h('figcaption', null, shortMonthYear(month))),
+      h('figure', null, donut(groups, inAll, word), h('figcaption', null, 'Overall'))),
+    h('div', { class: 'donut-key' },
+      h('div', { class: 'donut-top' }, h('span'), h('b', null, shortMonth(month)), h('b', null, 'Overall')),
+      groups.map((g, i) => row(g.cls, g.name, g.month ? monthShare[i] + '%' : '–', allShare[i] + '%')),
+      more.map((m) => row('', ...m)))];
 }
 
 /** Rows with a bar: [{ label, value, text, sub }], the longest bar belongs to the biggest value. */
@@ -1406,14 +1435,23 @@ function chartsScreen() {
   const hint = h('p', { class: 'chart-note' }, 'Tap a month to see its numbers. Lighter bars are months still to come.'
     + (state.chartSpan === 6 ? ' Only months with bookings are shown.' : ''));
 
-  const now = chosen ? chartStats([chosen.month]) : stats;       // Services and Length follow the month chosen above, like the other cards
-  // Length of a sleep-over: bookings with a price that touch the period, counted with their whole length.
-  const lengths = now.stays.map((b) => ({ b, n: dayCount(b) }));
-  const longest = lengths.reduce((best, x) => (!best || x.n > best.n ? x : best), null);
-  const average = lengths.length ? lengths.reduce((n, x) => n + x.n, 0) / lengths.length : 0;
-  const nightsText = (n) => count(n, 'night');
-  const people = [...stats.people].sort((a, b) => b.money - a.money).map((p) => ({
-    label: h('span', { class: 'hrow-name' }, p.name), value: p.money, text: chartMoney(p.money) }));
+  // Services and Length of a sleep-over: each has its own month (arrows) next to everything since the first booking.
+  const monthRange = { first: active[0] < nowMonth ? active[0] : nowMonth, last: active[active.length - 1] > nowMonth ? active[active.length - 1] : nowMonth };
+  const svcMonth = state.svcMonth || nowMonth;
+  const svcNow = new Map(chartStats([svcMonth]).services.map((s) => [s.service, s.bookings]));
+  let own = 0;                                             // services she typed herself take the spare colours in turn
+  const svcGroups = everything.all.services.filter((s) => s.bookings > 0).sort((a, b) => b.bookings - a.bookings || a.service.localeCompare(b.service))
+    .map((s) => ({ name: s.service, cls: SERVICES.includes(s.service) ? serviceClass(s.service) : 'svc-own' + own++ % 4, month: svcNow.get(s.service) || 0, all: s.bookings }));
+  // Length: bookings with a price that touch the month, counted with their whole length.
+  const stayMonth = state.stayMonth || nowMonth;
+  const nightsIn = (stays) => stays.map(dayCount);
+  const [lengthNow, lengthAll] = [nightsIn(chartStats([stayMonth]).stays), nightsIn(everything.all.stays)];
+  const stayGroups = [1, 2, 3, 4, 5].map((n) => {
+    const fits = (x) => (n === 5 ? x >= 5 : x === n);
+    return { name: n === 5 ? '5 nights or more' : count(n, 'night'), cls: 'len' + n, month: lengthNow.filter(fits).length, all: lengthAll.filter(fits).length };
+  }).filter((g) => g.all);
+  const average = (list) => (list.length ? String(Math.round(list.reduce((n, x) => n + x, 0) / list.length * 10) / 10) : '–');
+  const longest = (list) => (list.length ? String(Math.max(...list)) : '–');
   const extras = [...stats.extras].sort((a, b) => b.n - a.n).map((e) => ({
     label: h('span', { class: 'hrow-name' }, e.name), value: e.n, text: count(e.n, 'booking') }));
   const none = (text) => h('p', { class: 'chart-note' }, text);
@@ -1459,18 +1497,12 @@ function chartsScreen() {
         h('p', { class: 'chart-note' }, 'Kept = the advances. Lost = the rest of the price, which does not come in.')]
         : none('No cancellations in these months.')),
 
-    chartCard('Services', `${span}. Share of the bookings.`,
-      now.services.some((s) => s.bookings) ? serviceDonut(now.services) : none('Nothing booked in this period.')),
+    chartCard('Services', 'Share of the bookings.',
+      svcGroups.length ? twoDonuts(svcGroups, 'booking', { key: 'svcMonth', month: svcMonth, ...monthRange }) : none('Nothing booked yet.')),
 
-    chartCard('Length of a sleep-over', `${span}. Sleep-overs with a price; blocked days are left out.`,
-      lengths.length ? [
-        h('div', { class: 'totals' }, tile('Sleep-overs', String(lengths.length)),
-          tile('Average', nightsText(Math.round(average * 10) / 10)), tile('Longest', nightsText(longest.n))),
-        h('p', { class: 'chart-note' }, `Longest: ${rangeLabel(longest.b, true)}`)]
-        : none('No sleep-overs in this period.')),
-
-    chartCard('Paid to', 'Money received, by who took it.',
-      people.length ? barRows(people) : none('No payments noted in these months.')),
+    chartCard('Length of a sleep-over', 'Share of the sleep-overs with a price; blocked days are left out.',
+      stayGroups.length ? twoDonuts(stayGroups, 'sleep-over', { key: 'stayMonth', month: stayMonth, ...monthRange,
+        more: [['Average nights', average(lengthNow), average(lengthAll)], ['Longest', longest(lengthNow), longest(lengthAll)]] }) : none('No sleep-overs yet.')),
 
     chartCard('Extras', 'Counted from the words in the notes (picnic, deco, honeymoon, cake…).',
       extras.length ? barRows(extras) : none('No extras found in the notes of these months.')),
