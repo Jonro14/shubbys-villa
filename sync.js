@@ -214,6 +214,53 @@ async function send(id) {
   return took;
 }
 
+// ---------------------------------------------------------------- free dates for the public page (decision 75)
+// ONE document, `availability/busy`: only the busy dates, never a name or a number. Anyone may read it (the public page does),
+// only the villa login may write it (docs/SYNC.md). Cancelled bookings are not in it, the leaving day of a sleep-over is free.
+
+let sentBusy = null;                    // what this device last wrote (or found written), so it writes only when something changed
+let busyRetryAt = 0;                    // after a refusal (rules not published yet) try again later, not every 30 s
+
+/** Busy days from the start of this month, 18 months ahead, as "2026-12-10..2026-12-12,2026-12-20" (ranges, comma between). */
+function busyDays() {
+  const from = todayStr().slice(0, 7) + '-01';
+  const last = addDays(from, 548);
+  const days = new Set();
+  for (const b of state.bookings) {
+    if (isCancelled(b) || endOf(b) < from) continue;
+    for (let day = b.startDate > from ? b.startDate : from; day <= endOf(b) && day <= last; day = addDays(day, 1)) days.add(day);
+  }
+  const ranges = [];
+  for (const day of [...days].sort()) {
+    const open = ranges[ranges.length - 1];
+    if (open && addDays(open[1], 1) === day) open[1] = day;
+    else ranges.push([day, day]);
+  }
+  return ranges.map(([a, z]) => (a === z ? a : `${a}..${z}`)).join(',');
+}
+
+/** Called after a complete sync (nothing waiting to be sent), so this device knows everything the cloud knows. Never throws. */
+async function publishAvailability() {
+  if (Date.now() < busyRetryAt) return;
+  const days = busyDays();
+  if (days === sentBusy) return;
+  try {
+    if (sentBusy === null) {            // first time since the app opened: is the cloud already right? then write nothing
+      try {
+        const found = await cloud(`${DOCS}/availability/busy`);
+        if (found.fields?.days?.stringValue === days) { sentBusy = days; return; }
+      } catch (e) {
+        if (e.status !== 404) throw e;
+      }
+    }
+    await cloud(`${DOCS}:commit`, { writes: [{ update: { name: `${DOCS}/availability/busy`,
+      fields: { days: { stringValue: days }, updatedAt: { stringValue: new Date().toISOString() } } } }] });
+    sentBusy = days;
+  } catch (e) {
+    if (e.status === 403) busyRetryAt = Date.now() + 30 * 60000;     // the rules of `availability` are not published yet
+  }
+}
+
 // ---------------------------------------------------------------- the sync run
 
 const cloudState = { status: 'idle', checked: null };    // idle | ok | offline | error | signin | old
@@ -232,6 +279,7 @@ async function syncOnce() {
     await db.setMeta('sync', state.meta.sync);
     if (changed) refresh();
   }
+  if (!newer && !unsent().length) await publishAvailability();
   return newer ? 'old' : 'ok';
 }
 
