@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump on EVERY change of any file in app/, or her phone keeps the old version.
-const CACHE_VERSION = 'v32';
+const CACHE_VERSION = 'v33';
 
 // All GitHub Pages sites of one account share the origin: only touch caches with this prefix.
 const PREFIX = 'shubbys-villa-';
@@ -15,6 +15,8 @@ const FILES = [
   'pdf.js',
   'sync.js',
   'style.css',
+  'p7k2m/ext.js',
+  'p7k2m/ext.css',
   'manifest.json',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',

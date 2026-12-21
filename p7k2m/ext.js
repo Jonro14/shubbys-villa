@@ -6,10 +6,19 @@
  * barChart...) come from app.js and are only used when a hook runs, after both files are loaded. */
 
 (() => {
+  // Decision 85: the workers' page loads this file too, so both pages have the same Calendar, bookings and expenses. The owner's
+  // page (address with /p7k2m/) keeps the profit side of the Charts and its own bookings database; the workers' page does not.
+  const OWNER = location.pathname.includes('/p7k2m/');
   const EXPENSES_DB = 'shubbys_villa_ext_expenses';     // NEVER rename: it holds her expenses
   const EXPENSES_APP = 'shubbys_villa_ext_expenses';    // name inside the expenses backup file
-  const DATA_VERSION = 2;                                // bump + add a migration when the expense record changes
-  const MIGRATIONS = { 1: (e) => ({ ...e, paidBack: 0 }) };   // 2 (2026-12-21): a monthly expense can be paid back little by little
+  const DATA_VERSION = 3;                                // bump + add a migration when the expense record changes
+  // 2 (2026-12-21): a monthly expense can be paid back little by little. 3 (decision 85): `paidBackBase` = what was already paid back
+  // when the fund started; only paybacks above it leave the Emergency + umeme fund.
+  const MIGRATIONS = { 1: (e) => ({ ...e, paidBack: 0 }), 2: (e) => {
+      const base = Math.max(0, Math.round(Number(e.paidBack)) || 0);
+      // a cost with something already paid back is sent again (new updatedAt), so every device learns its base
+      return { ...e, paidBackBase: base, updatedAt: base > 0 ? new Date().toISOString() : e.updatedAt };
+    } };
   const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', 'Other'];
   const EXTRA = 'Extra expenses';                       // the one kind of every monthly expense (decision 79); not a choice
   const BACKUP_DAYS = 30;
@@ -21,7 +30,7 @@
   const RELINK_MONTH = '2026-12';
   const RELINK_BEFORE = '2026-12-19T12:22:00Z';   // the moment this version was published
 
-  const store = { expenses: [], meta: { customCategories: [], lastBackup: null, expSync: { cursor: null, known: {} }, expDeleted: {}, extrasSent: {} },
+  const store = { expenses: [], meta: { customCategories: [], lastBackup: null, expSync: { cursor: null, known: {} }, expDeleted: {} },
     db: null, broken: false };
   let draft = null;                                      // the expense being typed
   let kindsPicked = null;                                // kinds chosen in Charts (null = the default)
@@ -47,6 +56,7 @@
       note: cleanText(raw.note),
       bookingId: cleanText(raw.bookingId),                // '' = a general expense, not for one booking
       paidBack: Math.min(Math.round(amount), Math.max(0, Math.round(Number(raw.paidBack)) || 0)),   // only used by monthly expenses
+      paidBackBase: Math.min(Math.round(amount), Math.max(0, Math.round(Number(raw.paidBack)) || 0), Math.max(0, Math.round(Number(raw.paidBackBase)) || 0)),
       createdAt: raw.createdAt || now,
       updatedAt: raw.updatedAt || raw.createdAt || now,
     };
@@ -72,6 +82,14 @@
   const isMonthly = (e) => !findBooking(e.bookingId);
   const monthlyOf = (month) => store.expenses.filter((e) => isMonthly(e) && e.date.startsWith(month)).sort(byExpenseDate);
   const monthlyAll = () => store.expenses.filter(isMonthly);
+  /** Money of the bookings that start in `month` that was put into the fund (not the owner's profit). */
+  const fundOfMonth = (month) => state.bookings.filter((b) => b.startDate.startsWith(month)).reduce((n, b) => n + fundShare(b), 0);
+  /** For the Funds tab: what was paid back since the fund started (above `paidBackBase`), in total and per cost. */
+  function fundPaidBack() {
+    const items = monthlyAll().map((e) => ({ note: e.note, month: asExtra(e).month, amount: Math.max(0, e.paidBack - e.paidBackBase) }))
+      .filter((x) => x.amount > 0).sort((a, b) => b.month.localeCompare(a.month));
+    return { total: items.reduce((n, x) => n + x.amount, 0), items };
+  }
   /** What an expense costs her for real (decision 81): a monthly expense is a loan to the villa, so only the part NOT paid back yet counts. */
   const netOf = (e) => (isMonthly(e) ? Math.max(0, e.amount - e.paidBack) : e.amount);
   const sumNet = (list) => list.reduce((total, e) => total + netOf(e), 0);
@@ -129,6 +147,7 @@
   }
 
   async function init() {
+    if (!window.indexedDB) { store.broken = true; return; }          // the villa part then works from its fallback; no warning needed
     try {
       let db;
       for (let attempt = 0; attempt < 2 && !db; attempt++) {
@@ -309,54 +328,11 @@
       }
       expStatus.state = newer ? 'old' : 'ok';
       expStatus.checked = new Date();
-      try {
-        await publishExtras();
-      } catch (e) {                                          // the list for Peace never disturbs her own expenses
-        extrasStatus.state = e.status === 403 || e.code === 'PERMISSION_DENIED' ? 'denied' : 'error';
-        if (!e.offline) console.warn('Monthly list for Peace not shared', e.message);
-      }
+
     } catch (e) {
       expStatus.state = e.offline ? 'offline' : (e.status === 403 || e.code === 'PERMISSION_DENIED') ? 'denied' : 'error';
       if (!e.offline) console.warn('Expenses not shared', e.message);
     }
-  }
-
-  // ---------------------------------------------------------------- the list for Peace (collection `extras`)
-  // Her monthly expenses, with ONLY id, month, amount, paid back and note, are copied to the collection `extras` so the workers'
-  // app can show them (decision 79). No category, no booking, no other expense. A monthly expense that is removed or moved to a
-  // booking gets a removal mark. Written only here; the villa app only reads it. Needs the `extras` block in the rules (docs/SYNC.md).
-
-  const extrasStatus = { state: 'idle' };                  // idle | ok | denied
-
-  async function publishExtras() {
-    const sent = store.meta.extrasSent;
-    const wanted = monthlyAll();
-    const wantedIds = new Set(wanted.map((e) => e.id));
-    const jobs = [];
-    for (const e of wanted) {
-      if (sent[e.id]?.at !== e.updatedAt) {
-        const previous = sent[e.id]?.doc || sent[e.id]?.at;     // the document's time is always later than what Peace has seen
-        jobs.push({ id: e.id, at: e.updatedAt, doc: previous ? laterThan(previous, e.updatedAt) : e.updatedAt, fields: { version: { integerValue: '1' },
-          data: { stringValue: JSON.stringify({ id: e.id, month: asExtra(e).month, amount: e.amount, paidBack: e.paidBack, note: e.note }) } } });
-      }
-    }
-    for (const [id, mark] of Object.entries(sent)) {
-      if (!wantedIds.has(id) && !mark.gone) {
-        const doc = laterThan(mark.doc || mark.at, new Date().toISOString());
-        jobs.push({ id, at: doc, doc, gone: true, fields: { deleted: { booleanValue: true } } });
-      }
-    }
-    if (!jobs.length) { extrasStatus.state = 'ok'; return; }
-    for (let i = 0; i < jobs.length; i += 100) {
-      const part = jobs.slice(i, i + 100);
-      await cloud(`${DOCS}:commit`, { writes: part.map((j) => ({
-        update: { name: `${DOCS}/extras/${docId(j.id)}`, fields: { id: { stringValue: j.id }, updatedAt: { stringValue: j.doc }, ...j.fields } },
-        updateTransforms: [{ fieldPath: 'changedAt', setToServerValue: 'REQUEST_TIME' }],
-      })) });
-      for (const j of part) sent[j.id] = j.gone ? { at: j.at, doc: j.doc, gone: true } : { at: j.at, doc: j.doc };
-      await store.db.setMeta('extrasSent', sent);
-    }
-    extrasStatus.state = 'ok';
   }
 
   // ---------------------------------------------------------------- the December 2026 tidy (RELINK_MONTH)
@@ -398,7 +374,6 @@
     const waiting = unsentExpenses().length;
     if (expStatus.state === 'denied') return 'Not shared with your other devices yet: the sharing of expenses is not switched on in the cloud.';
     if (expStatus.state === 'old') return 'Close the app and open it twice to update it.';
-    if (extrasStatus.state === 'denied') return 'Peace cannot see the monthly expenses yet: tell Jon.';
     if (waiting) return `${count(waiting, 'expense change')} waiting to be shared with your other devices.`;
     if (expStatus.state === 'offline') return 'No internet now. News from your other devices comes later.';
     if (expStatus.state === 'error') return 'Sharing expenses does not work right now. Trying again soon.';
@@ -512,7 +487,7 @@
     const { month } = state.screen;
     const list = monthlyAll().map(asExtra);
     return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
-      h('p', { class: 'muted' }, 'Costs you paid first and get back little by little. Peace sees this list too.'),
+      h('p', { class: 'muted' }, 'Costs paid first and paid back little by little from the fund.'),
       extraOpenList(list, editExtra),
       button('Add a monthly expense', () => openExpense(null, '', month), 'primary'),
       h('p', { class: 'muted' }, 'An expense for one booking: open that booking and add it there.'),
@@ -622,7 +597,7 @@
     if (!booking) category = EXTRA;                                // every monthly expense is Extra expenses
     else if (category.toLowerCase() === EXTRA.toLowerCase()) category = 'Other';
     const now = new Date().toISOString();
-    const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, category, note: d.note, bookingId: d.bookingId,
+    const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, paidBackBase: d.paidBackBase, category, note: d.note, bookingId: d.bookingId,
       createdAt: d.createdAt || now, updatedAt: now });
     try {
       await saveExpense(expense);
@@ -662,29 +637,32 @@
     const received = receivedOf(b);
     return h('section', { class: 'chart-card' },
       h('h2', null, 'Expenses'),
-      h('p', { class: 'chart-note' }, 'Only you see this.'),
       list.length ? [
-        h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
-          tile('Profit', chartMoney(received - spent))),
+        OWNER ? h('div', { class: 'totals' }, tile('Received', chartMoney(received)), tile('Spent', chartMoney(spent)),
+          tile('Profit', chartMoney(received - fundShare(b) - spent)))
+          : h('div', { class: 'totals' }, tile('Spent', chartMoney(spent))),
         list.map(expenseCard)] : h('p', { class: 'chart-note' }, 'No expenses for this booking yet.'),
       button('Add an expense for this booking', () => openExpense(null, b.id, b.startDate.slice(0, 7)), 'secondary'));
   }
 
   /** The second bar of the villa's Money chart: what was spent in each month. */
   function moneySide() {
+    if (!OWNER) return null;
     const all = datedExpenses();
     return { name: 'Spent', cls: 'bar-spent', of: (r) => sumNet(all.filter((e) => e.date.startsWith(r.month))) };
   }
 
   /** Cards of the Charts tab. `months` = the months of the view, `stats` = the villa's numbers for them. */
   function charts({ stats, chosen, span }) {
+    if (!OWNER) return null;                       // the workers see the villa's charts only (Paid to shows what Peace received)
     const all = datedExpenses();                  // an expense of a booking counts in the month the booking starts
     // The profit of a month: what was received, minus its bookings' expenses, minus its monthly expenses.
     const rows = stats.rows.map((r) => {
       const inMonth = all.filter((e) => e.date.startsWith(r.month));
       const monthly = sumNet(inMonth.filter(isMonthly));          // only the part not paid back yet (decision 81)
       const booking = sum(inMonth.filter((e) => !isMonthly(e)));
-      return { ...r, booking, monthly, real: r.received - booking - monthly };
+      const fund = fundOfMonth(r.month);
+      return { ...r, booking, monthly, fund, real: r.received - fund - booking - monthly };
     });
     const shown = chosen ? rows.filter((r) => r.month === chosen.month) : rows;
     const inView = all.filter((e) => shown.some((r) => e.date.startsWith(r.month)));
@@ -694,10 +672,10 @@
 
     // One bar per month, as tall as the money received, split into what is left and the two kinds of expense.
     const profitChart = barChart({
-      rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.booking + r.monthly, r.received))), 100000), fmt: chartMoney,
-      parts: (r) => [[Math.max(0, r.real), 'bar-real'], [r.booking, 'bar-exp-book'], [r.monthly, 'bar-exp-month']],
+      rows, max: niceMax(Math.max(0, ...rows.map((r) => Math.max(r.fund + r.booking + r.monthly, r.received))), 100000), fmt: chartMoney,
+      parts: (r) => [[Math.max(0, r.real), 'bar-real'], [r.fund, 'bar-fund'], [r.booking, 'bar-exp-book'], [r.monthly, 'bar-exp-month']],
       note: (r) => ({ text: chartMoney(r.real), cls: r.real < 0 ? 'loss' : '' }),
-      label: (r) => `${monthName(r.month)}: raw profit ${fullMoney(r.received)}, booking expenses ${fullMoney(r.booking)}, `
+      label: (r) => `${monthName(r.month)}: raw profit ${fullMoney(r.received)}, fund ${fullMoney(r.fund)}, booking expenses ${fullMoney(r.booking)}, `
         + `monthly expenses ${fullMoney(r.monthly)}, real profit ${fullMoney(r.real)}`,
       caption: 'Real profit per month',
     });
@@ -736,13 +714,13 @@
     const owedInView = owedOf(kindIn(inView, EXTRA));
 
     return [
-      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. Monthly expenses count only the part not paid back yet. Only you see this.',
+      chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. The money put into the fund is not yours, and monthly expenses count only the part not paid back yet.',
         profitChart,
-        h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-exp-book', 'Booking expenses'),
+        h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-fund', 'Put into the fund'), legend('bar-exp-book', 'Booking expenses'),
           legend('bar-exp-month', 'Monthly expenses')),
         h('p', { class: 'part' }, span),
-        h('div', { class: 'totals' }, tile('Raw profit', chartMoney(total('received'))),
-          tile('Booking expenses', chartMoney(total('booking'))), tile('Monthly expenses', chartMoney(total('monthly')))),
+        h('div', { class: 'totals' }, tile('Raw profit', chartMoney(total('received'))), tile('Put into the fund', chartMoney(total('fund')))),
+        h('div', { class: 'totals' }, tile('Booking expenses', chartMoney(total('booking'))), tile('Monthly expenses', chartMoney(total('monthly')))),
         h('p', { class: 'real-profit' + (real < 0 ? ' loss' : '') }, h('small', null, 'Real profit'), h('b', null, fullMoney(real)))),
       chartCard('Expenses by category', 'Choose the kinds to see together.',
         kinds.length ? [
@@ -762,7 +740,7 @@
   function backup() {
     return h('div', { class: 'ext-backup' },
       h('h3', { class: 'part' }, 'Your expenses'),
-      h('p', { class: 'muted' }, 'Shared only with your own devices. Make a backup of them too: the bookings '
+      h('p', { class: 'muted' }, 'Shared with the other devices. Make a backup of them too: the bookings '
         + 'are backed up above.'),
       h('p', { class: 'sync-line' }, sharingText()),
       h('p', { class: 'muted' }, `${count(store.expenses.length, 'expense')} · Last backup: ${store.meta.lastBackup
@@ -782,10 +760,10 @@
   function formField() {
     const v = state.draft.values;
     if (v.extCount > 1) {
-      return field('Expenses (only you see this)', h('p', { class: 'muted' },
+      return field('Expenses', h('p', { class: 'muted' },
         `${fullMoney(Number(v.extExpense))} in ${v.extCount} entries. Change them on the booking page.`));
     }
-    return moneyField('extExpense', 'Expenses (only you see this)', () => {});
+    return moneyField('extExpense', 'Expenses', () => {});
   }
 
   const formErrors = (v) => (Number.isNaN(parseMoney(v.extExpense)) ? [['extExpense', 'Write the expenses in numbers.']] : []);
@@ -834,8 +812,8 @@
   };
 
   window.villaExt = {
-    dbName: 'shubbys_villa_ext',              // this app's own copy of the bookings: NEVER rename
-    title: "Shubby's Villa +",
+    dbName: OWNER ? 'shubbys_villa_ext' : undefined,     // the owner's page has its own copy of the bookings: NEVER rename
+    title: OWNER ? "Shubby's Villa +" : undefined,
     formScreens: ['expenseForm'],
     screens: { expenseForm: expenseFormScreen, monthExpenses: monthExpensesScreen, monthExpensesHistory: monthHistoryScreen },
     afterSync,
@@ -843,11 +821,15 @@
     formField,
     formErrors,
     afterSave,
-    overall: ({ received }) => {                  // the Overall card of Charts: all expenses and the profit so far
+    overall: ({ received }) => {                  // the Overall card of Charts (owner only): expenses, fund and the profit so far
+      if (!OWNER) return null;
       const spent = sumNet(store.expenses);
-      return h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Real profit', chartMoney(received - spent)),
-        tile('Margin', received > 0 ? Math.round((received - spent) / received * 100) + '%' : '–'));
+      const fund = state.bookings.reduce((n, b) => n + fundShare(b), 0);
+      const real = received - spent - fund;
+      return [h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Put into the fund', chartMoney(fund))),
+        h('div', { class: 'totals' }, tile('Real profit', chartMoney(real)), tile('Margin', received > 0 ? Math.round(real / received * 100) + '%' : '–'))];
     },
+    fundPaidBack,
     calTop,
     // One red triangle: on the first day of a booking that has expenses (the check-in day of a sleep-over).
     dayMark: (day) => (state.bookings.some((b) => b.startDate === day && expensesOf(b.id).length)
@@ -859,10 +841,8 @@
     charts,
     moneySide,
     backup,
-    ownsExtras: true,                          // this page keeps the monthly expenses itself: it does not read the list made for Peace
-    banners: () => (expStatus.state === 'denied' || extrasStatus.state === 'denied' ? h('div', { class: 'banner' },
-      h('span', null, expStatus.state === 'denied' ? 'Your expenses are not shared with your other devices yet. Tell Jon.'
-        : 'Peace cannot see the monthly expenses yet. Tell Jon.')) : backupIsOld() ? h('div', { class: 'banner' },
+    banners: () => (expStatus.state === 'denied' ? h('div', { class: 'banner' },
+      h('span', null, 'The expenses are not shared with the other devices yet. Tell Jon.')) : backupIsOld() ? h('div', { class: 'banner' },
       h('span', null, store.meta.lastBackup ? 'No backup of your expenses for over 30 days.' : 'No backup of your expenses yet.'),
       button('Backup now', exportExpenses, 'small')) : null),
   };

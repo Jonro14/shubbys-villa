@@ -520,3 +520,13 @@ main.form { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
 .totals .owed small, .totals .settled small { color: inherit; }
 .extra-bar { display: block; height: 8px; border-radius: 4px; background: var(--soft); overflow: hidden; }
 .extra-bar i { display: block; height: 100%; background: var(--c-paid); }
+/* The Emergency + umeme fund: the Funds tab and the group of fields in a booking. */
+.fund-group { margin: 14px 0 6px; padding: 8px 14px 4px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.fund-group h3 { margin: 6px 0 0; font-size: 19px; color: var(--accent); }
+.fund-hero { display: flex; flex-direction: column; gap: 2px; margin-top: 12px; padding: 18px 16px; border-radius: 18px; background: var(--paid-bg); color: var(--paid); }
+.fund-hero small { font-size: 15px; font-weight: 700; }
+.fund-hero b { font-size: 38px; line-height: 1.15; }
+.fund-hero span { font-size: 14px; opacity: 0.85; }
+.fund-hero.low { background: var(--due-bg); color: var(--due); }
+.hist-line b.in { color: var(--paid); }
+.hist-line b.out { color: var(--due); }

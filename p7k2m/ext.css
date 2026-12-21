@@ -40,8 +40,8 @@
 /* The month's own expenses: one slim box between the month name and the calendar grid (like a booking box, one line). */
 .badge.spent.none { background: var(--soft); color: var(--muted); }
 /* Charts: the spent bar of Money and the three parts of Profit. */
-:root { --c-owed: #e0403a; --c-spent: #4a5d8f; --c-exp-book: #d9822b; --c-exp-month: #7b4fa3; }
-@media (prefers-color-scheme: dark) { :root { --c-owed: #ff8a80; --c-spent: #9db0e8; --c-exp-book: #f2a65a; --c-exp-month: #b794e0; } }
+:root { --c-fund: #2a9d9d; --c-owed: #e0403a; --c-spent: #4a5d8f; --c-exp-book: #d9822b; --c-exp-month: #7b4fa3; }
+@media (prefers-color-scheme: dark) { :root { --c-fund: #5fd0cf; --c-owed: #ff8a80; --c-spent: #9db0e8; --c-exp-book: #f2a65a; --c-exp-month: #b794e0; } }
 .bar-spent { fill: var(--c-spent); }
 .bar-real { fill: var(--c-paid); }
 .bar-exp-book { fill: var(--c-exp-book); }
@@ -57,3 +57,5 @@
 .real-profit.loss { background: var(--due-bg); color: var(--due); }
 .bar-owed { fill: var(--c-owed); }
 .legend i.key-box.bar-owed { background: var(--c-owed); }
+.bar-fund { fill: var(--c-fund); }
+.legend i.key-box.bar-fund { background: var(--c-fund); }

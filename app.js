@@ -12,9 +12,13 @@ const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // banners, title, init, dbName, formValues, formField, formErrors, afterSave, dayMark, calTop, overall, cardTop, cardBadges) before this file. This page defines none, so nothing below changes for it.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
-const DATA_VERSION = 2;                // bump + add a migration when the record changes
-// Version 2 added `cancelled` (a cancelled booking keeps only its advance). Safe to run twice.
-const MIGRATIONS = { 1: (booking) => ({ ...booking, cancelled: booking.cancelled === true }) };
+const DATA_VERSION = 3;                // bump + add a migration when the record changes
+// Version 2 added `cancelled` (a cancelled booking keeps only its advance). Version 3 (decision 85) added `fundIn` and `fundOut`:
+// the money of this booking put into the Emergency + umeme fund and the money taken out of it for this booking. Safe to run twice.
+const MIGRATIONS = {
+  1: (booking) => ({ ...booking, cancelled: booking.cancelled === true }),
+  2: (booking) => ({ ...booking, fundIn: cleanNumber(booking.fundIn), fundOut: cleanNumber(booking.fundOut) }),
+};
 const LS_BOOKINGS = DB_NAME + '.bookings';
 const LS_META = DB_NAME + '.meta';
 
@@ -245,6 +249,8 @@ function normalizeBooking(raw) {
     price: cleanNumber(raw.price),
     advance: cleanNumber(raw.advance),
     cancelled: raw.cancelled === true,
+    fundIn: cleanNumber(raw.fundIn),
+    fundOut: cleanNumber(raw.fundOut),
     paidTo: cleanText(raw.paidTo),
     adults: cleanNumber(raw.adults),
     kids: cleanNumber(raw.kids),
@@ -395,8 +401,7 @@ let db = null;
 const state = {
   bookings: [],
   meta: { customServices: [], customNames: [], lastBackup: null, appVersion: null,
-    account: null, sync: null, deleted: {},          // sharing, see sync.js
-    extras: [], extrasCursor: null },                // the list of monthly costs, see sync.js
+    account: null, sync: null, deleted: {} },        // sharing, see sync.js
   safeMode: false,
   version: '',
   screen: { name: 'calendar' },
@@ -495,14 +500,14 @@ function csvCell(value) {
 
 function csvText() {
   const head = ['Start date', 'End date', 'Service', 'Client', 'Phone', 'Price', 'Advance',
-    'Remaining', 'Paid to', 'Adults', 'Kids', 'Guests', 'Notes', 'Cancelled'];
+    'Remaining', 'Paid to', 'Adults', 'Kids', 'Guests', 'Notes', 'Cancelled', 'Put into the fund', 'Fund spending'];
   const rows = [...state.bookings].sort(byDate).map((b) => [
     b.startDate, b.endDate, b.service, b.clientName,
     b.phone.replace(/^(0\d{3})(\d{3})(\d{3})$/, '$1 $2 $3'),   // spaces keep the leading 0 in Excel
     // a cancelled booking is worth only its advance (price column), so the columns still add up
     isCancelled(b) ? b.advance || 0 : b.price, b.advance,
     isCancelled(b) ? 0 : (b.price === null ? null : b.price - (b.advance || 0)),
-    b.paidTo, b.adults, b.kids, b.guestsText, b.notes, isCancelled(b) ? 'Yes' : '',
+    b.paidTo, b.adults, b.kids, b.guestsText, b.notes, isCancelled(b) ? 'Yes' : '', b.fundIn, b.fundOut,
   ]);
   const lines = [head, ...rows].map((row) => row.map(csvCell).join(','));
   return '﻿' + lines.join('\r\n') + '\r\n';        // BOM: Excel then reads UTF-8
@@ -603,7 +608,7 @@ async function importFile(file) {
     state.bookings = [...state.bookings.filter((b) => !ids.has(b.id)), ...merge.toSave];
     await forgetDeleted([...ids]);
     syncSoon();
-    go({ name: 'list' });
+    go({ name: 'calendar' });
     return tell('Done', `Added: ${merge.added}. Updated: ${merge.updated}. Already there: ${merge.same}.` + skipped);
   } catch (e) {
     return tell('Not imported', 'The bookings could not be saved. Nothing was changed. Try again.');
@@ -657,15 +662,16 @@ function go(screen) {
 }
 
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
-  signin: signinScreen, extras: extrasScreen, extrasHistory: extrasHistoryScreen, ...ext.screens };
-const TABS = [['calendar', 'Calendar'], ['list', 'List'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
+  signin: signinScreen, funds: fundsScreen, ...ext.screens };
+// The List has no tab any more (decision 85): its screen stays reachable only by code (tests), so it counts as a main screen.
+const TABS = [['calendar', 'Calendar'], ['funds', 'Funds'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
 
 function render() {
   // A device that never signed in shows only the sign-in. (Not when the database failed to open: show that problem.)
   if (!state.meta.account && !state.safeMode) state.screen = { name: 'signin' };
   const root = document.getElementById('app');
   const name = state.screen.name;
-  const main = TABS.some(([tab]) => tab === name);
+  const main = TABS.some(([tab]) => tab === name) || name === 'list';
   fill(root, SCREENS[name]());
   if (main) append(root, [addButton(), tabBar()]);
   document.body.classList.toggle('with-tabs', main);
@@ -678,7 +684,7 @@ function refresh() {
   const { name, id, from } = state.screen;
   if (name === 'form' || name === 'signin' || ext.formScreens?.includes(name)) return;
   if (name === 'detail' && !findBooking(id)) {
-    go({ name: from || 'list' });
+    go({ name: from || 'calendar' });
     toast('Deleted on another device');
   } else if (name === 'list' && document.activeElement?.matches('.search, select.filter')) {
     refreshResults();
@@ -741,10 +747,9 @@ function card(b) {
   h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), ext.cardBadges ? ext.cardBadges(b) : badge(b)));
 }
 
-// ---------------------------------------------------------------- monthly costs to pay back (read only here)
-// Big costs that are paid first and paid back little by little from the villa's fund. This page only SHOWS them:
-// `state.meta.extras` is the list that sync.js copies from the cloud: { id, at, month, amount, paidBack, note }.
-// Nothing else about them (no kind, no booking) ever reaches this page.
+// ---------------------------------------------------------------- monthly costs to pay back (boxes and history)
+// Big costs that are paid first and paid back little by little from the villa's fund. The data lives in ext.js; these are the
+// pieces it draws with: { id, month, amount, paidBack, note }.
 
 const extraLeft = (x) => Math.max(0, x.amount - x.paidBack);
 
@@ -762,7 +767,7 @@ function extraFigures({ amount, paidBack, left }) {
     h('span', { class: left > 0 ? 'owed' : 'settled' }, h('small', null, 'Still to pay back'), h('b', null, chartMoney(left))));
 }
 
-/** A box like a booking box. `onTap` (only a page that can change them) opens it. */
+/** A box like a booking box. `onTap` opens it to change it. */
 function extraBox(x, onTap) {
   const filled = h('i');
   filled.style.width = Math.round(Math.min(x.paidBack, x.amount) / x.amount * 100) + '%';     // not a style="" attribute: the page's security policy refuses those
@@ -785,7 +790,7 @@ function extraBoxes(list, onTap) {
 const extrasOpen = (list) => list.filter((x) => extraLeft(x) > 0);
 const extrasSettled = (list) => list.filter((x) => extraLeft(x) === 0);
 
-/** The history of settled costs: small quiet lines, newest month first. `onTap` (only a page that can change them) opens one. */
+/** The history of settled costs: small quiet lines, newest month first. `onTap` opens one. */
 function extraHistoryLines(list, onTap) {
   const order = [...list].sort((a, b) => b.month.localeCompare(a.month) || a.id.localeCompare(b.id));
   return order.map((x) => {
@@ -816,28 +821,63 @@ function extraHistoryPage(list, onTap, back) {
     settled.length ? extraHistoryLines(settled, onTap) : h('p', { class: 'muted' }, 'Nothing here yet.'))];
 }
 
-/** Above the calendar: one slim box, shown only when the list is not empty. */
-function extrasBox() {
-  const list = state.meta.extras;
-  if (!list.length) return null;
-  const left = extraSums(list).left;
-  return h('button', { type: 'button', class: 'card month-box', onclick: () => go({ name: 'extras' }),
-    'aria-label': `Monthly expenses, still to pay back ${fullMoney(left)}` },
-  h('span', { class: 'month-box-label' }, 'Monthly expenses'),
-  h('span', { class: 'badge ' + (left > 0 ? 'due' : 'paid') }, left > 0 ? shortMoney(left) : 'Paid back'),
-  h('span', { class: 'month-box-go', 'aria-hidden': 'true' }, '›'));
+// ---------------------------------------------------------------- the Emergency + umeme fund (decision 85)
+// Peace looks after this money. Part of a booking's money is put into the fund and she uses some of it for that booking: both
+// amounts are typed in the booking (`fundIn`, `fundOut`). Big costs that were paid first are paid back to the owner from it
+// (ext.fundPaidBack). The fund started with FUND_OPENING on FUND_START; only bookings starting on or after that day count.
+
+const FUND_START = '2026-12-21';
+const FUND_OPENING = 102000;
+
+/** The part of a booking's money that went into the fund and counts (nothing before the start day). */
+const fundShare = (b) => (b.startDate >= FUND_START ? b.fundIn || 0 : 0);
+
+/** { putIn, used, paidBack, balance, bookings (newest first), paybacks [{ note, month, amount }] } since FUND_START. */
+function fundFigures() {
+  const list = state.bookings.filter((b) => b.startDate >= FUND_START && (b.fundIn || b.fundOut)).sort(byDate).reverse();
+  const putIn = list.reduce((n, b) => n + (b.fundIn || 0), 0);
+  const used = list.reduce((n, b) => n + (b.fundOut || 0), 0);
+  const back = ext.fundPaidBack?.() || { total: 0, items: [] };
+  return { putIn, used, paidBack: back.total, balance: FUND_OPENING + putIn - used - back.total, bookings: list, paybacks: back.items };
 }
 
-function extrasScreen() {
-  const list = state.meta.extras;
-  return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
-    h('p', { class: 'muted' }, 'Costs that were paid first. They are paid back little by little.'),
-    extraOpenList(list, null),
-    extraHistoryButton(list, () => go({ name: 'extrasHistory' })))];
+/** On the booking page: what went into the fund and what was used for this booking. */
+function fundCard(b) {
+  const counts = b.startDate >= FUND_START;
+  const none = !b.fundIn && !b.fundOut;
+  return h('section', { class: 'chart-card' },
+    h('h2', null, 'Emergency + umeme fund'),
+    counts ? null : h('p', { class: 'chart-note' }, `Before ${dayLabel(FUND_START, true)}: not counted in the fund.`),
+    none ? h('p', { class: 'chart-note' }, 'Nothing written for this booking yet. Tap Edit to write it.')
+      : h('div', { class: 'totals' }, tile('Put in', chartMoney(b.fundIn || 0)), tile('Used', chartMoney(b.fundOut || 0)),
+        tile('Left', chartMoney((b.fundIn || 0) - (b.fundOut || 0)))));
 }
 
-function extrasHistoryScreen() {
-  return extraHistoryPage(state.meta.extras, null, () => go({ name: 'extras' }));
+/** One small line of the Funds page. */
+const fundLine = (what, small, amount, cls) => h('div', { class: 'hist-line' },
+  h('span', { class: 'hist-what' }, what, h('small', null, small)), h('b', { class: cls }, amount));
+
+/** The Funds tab: only information. Everything is changed in the bookings and in the paid-back costs. */
+function fundsScreen() {
+  const f = fundFigures();
+  const net = (b) => (b.fundIn || 0) - (b.fundOut || 0);
+  const sign = (n) => (n < 0 ? '−' : '+') + chartMoney(Math.abs(n));
+  return [header('Funds'), h('main', { class: 'funds' },
+    h('section', { class: 'fund-hero' + (f.balance < 0 ? ' low' : '') },
+      h('small', null, 'In the fund now'), h('b', null, fullMoney(f.balance)),
+      h('span', null, `Started with ${fullMoney(FUND_OPENING)} on ${dayLabel(FUND_START, true)}`)),
+    h('div', { class: 'totals' }, tile('Put in', chartMoney(f.putIn)), tile('Used', chartMoney(f.used)), tile('Paid back', chartMoney(f.paidBack))),
+    chartCard('Where the money went', 'Since the start. Used = what Peace spent on bookings. Paid back = what went back to the owner.',
+      barRows([{ label: 'Put in', value: f.putIn, text: chartMoney(f.putIn) },
+        { label: 'Used for bookings', value: f.used, text: chartMoney(f.used) },
+        { label: 'Paid back to the owner', value: f.paidBack, text: chartMoney(f.paidBack) }])),
+    chartCard('Bookings', 'Newest first. Change them in the booking.',
+      f.bookings.length ? f.bookings.map((b) => fundLine(b.clientName || b.service,
+        `${dayLabel(b.startDate, true)} · put in ${chartMoney(b.fundIn || 0)} · used ${chartMoney(b.fundOut || 0)}`, sign(net(b)), net(b) < 0 ? 'out' : 'in'))
+        : h('p', { class: 'chart-note' }, 'Nothing yet. Write it in a booking (Edit).')),
+    chartCard('Paid back to the owner', 'Change them in the monthly costs of the Calendar.',
+      f.paybacks.length ? f.paybacks.map((x) => fundLine(x.note || 'Monthly expense', `${monthName(x.month)} · paid back since ${dayLabel(FUND_START, true)}`,
+        '−' + chartMoney(x.amount), 'out')) : h('p', { class: 'chart-note' }, 'Nothing yet.')))];
 }
 
 // ---------------------------------------------------------------- list screen
@@ -1054,7 +1094,7 @@ function calendarScreen() {
       button('‹', () => showMonth(addMonths(month, -1)), 'round', { 'aria-label': 'Previous month' }),
       h('h2', null, monthName(month)),
       button('›', () => showMonth(addMonths(month, 1)), 'round', { 'aria-label': 'Next month' })),
-    ext.calTop ? ext.calTop(month) : extrasBox(),
+    ext.calTop?.(month),
     h('div', { class: 'cal-grid' },
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', { class: 'weekday' }, d)),
       cells),
@@ -1589,7 +1629,7 @@ function contactButtons(b) {
 
 function detailScreen() {
   const b = findBooking(state.screen.id);
-  const back = state.screen.from || 'list';
+  const back = state.screen.from || 'calendar';
   if (!b) return [header('Booking', () => go({ name: back }))];
   const priced = b.price !== null;
   const advance = b.advance === null ? (priced ? fullMoney(0) : '') : fullMoney(b.advance);   // nothing written = nothing paid
@@ -1610,6 +1650,7 @@ function detailScreen() {
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
       row('Notes', b.notes)),
+    fundCard(b),
     ext.detail?.(b),
     dueOf(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
     button('Edit', () => openForm(b), 'secondary'),
@@ -1635,6 +1676,8 @@ function openForm(booking, day) {
     advance: str(b.advance),
     paidTo: str(b.paidTo),
     newName: '',
+    fundIn: str(b.fundIn),
+    fundOut: str(b.fundOut),
     adults: b.adults || 0,
     kids: b.kids || 0,
     guestsText: str(b.guestsText),
@@ -1761,6 +1804,8 @@ function readDraft() {
   if (!cleanText(v.clientName)) errors.push(['clientName', "Write the client's name."]);
   if (Number.isNaN(price)) errors.push(['price', 'Write the price in numbers.']);
   if (Number.isNaN(advance)) errors.push(['advance', 'Write the advance in numbers.']);
+  if (Number.isNaN(parseMoney(v.fundIn))) errors.push(['fundIn', 'Write the money put into the fund in numbers.']);
+  if (Number.isNaN(parseMoney(v.fundOut))) errors.push(['fundOut', 'Write the fund spending in numbers.']);
   if (ext.formErrors) errors.push(...ext.formErrors(v));
   if (errors.length) return { errors };
   const old = findBooking(state.draft.id);
@@ -1777,6 +1822,8 @@ function readDraft() {
       phone: v.phone,
       price,
       advance,
+      fundIn: parseMoney(v.fundIn),
+      fundOut: parseMoney(v.fundOut),
       paidTo: matchOption(nameOptions(), paidTo),
       adults: noSteps ? null : v.adults,
       kids: noSteps ? null : v.kids,
@@ -1873,6 +1920,9 @@ function formScreen() {
     remaining,
     choice('paidTo', 'newName', 'Paid to', nameOptions(), '—', 'New name (write it)'),
     ext.formField?.(),
+    h('div', { class: 'fund-group' }, h('h3', null, 'Emergency + umeme fund'),
+      moneyField('fundIn', 'Put into the fund', () => {}),
+      moneyField('fundOut', 'Fund spending', () => {})),
     h('div', { class: 'field' }, h('span', { class: 'label' }, 'Guests'),
       stepper('adults', 'Adults'),
       stepper('kids', 'Kids')),
@@ -1901,6 +1951,7 @@ function backupScreen() {
     button('Export backup', exportBackup, 'primary'),
     button('Import backup', pickBackupFile, 'secondary'),
     button('Export to Excel (CSV)', exportCSV, 'secondary'),
+    state.bookings.length ? button('Share PDF', sharePDF, 'secondary') : null,
     ext.backup?.(),
     h('p', { class: 'version' }, state.version ? 'Version ' + state.version : ''))];
 }
