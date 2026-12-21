@@ -2,7 +2,7 @@
 
 /* Extension of the villa app: the page in this folder loads this file BEFORE ../app.js; app.js then calls the hooks below.
  * Everything else is the villa app itself (same bookings, sign-in and sync). The EXPENSES typed here live in their own
- * database on this device and are shared only with her other devices through their own cloud collection. Spec: docs/ (not published). The helpers (h, button, ask,
+ * database on this device and are shared with the other signed-in devices through their own cloud collection. Spec: docs/ (not published). The helpers (h, button, ask,
  * barChart...) come from app.js and are only used when a hook runs, after both files are loaded. */
 
 (() => {
@@ -105,13 +105,15 @@
     const b = e.bookingId ? findBooking(e.bookingId) : null;
     return b && b.startDate !== e.date ? { ...e, date: b.startDate } : e;
   };
-  const datedExpenses = () => store.expenses.map(dated);
+  /** An expense whose booking is gone counts nowhere, as if deleted with it (decision 91); it counts again if the booking comes back. */
+  const isLive = (e) => !e.bookingId || Boolean(findBooking(e.bookingId));
+  const datedExpenses = () => store.expenses.filter(isLive).map(dated);
 
   const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.filter((e) => e.bookingId).map((e) => e.category)].map(fundsName))
     .filter((c) => c !== EXTRA && c !== OWN);       // not choices: costs without a booking have them
   const expensesOf = (bookingId) => store.expenses.filter((e) => e.bookingId === bookingId).sort(byExpenseDate);
-  /** Without a booking (or its booking was removed): a cost of the Funds section, or the owner's own (`isOwn`). */
-  const isMonthly = (e) => !findBooking(e.bookingId);
+  /** Without a booking: a cost of the Funds section, or the owner's own (`isOwn`). */
+  const isMonthly = (e) => !e.bookingId;
   const isOwn = (e) => e.kind === 'own' && !e.bookingId;
   const ownOf = (month) => store.expenses.filter((e) => isOwn(e) && e.date.startsWith(month)).sort(byExpenseDate).reverse();
   const loans = () => store.expenses.filter((e) => isMonthly(e) && e.kind === 'loan');
@@ -126,7 +128,9 @@
   /** Every movement of the fund since FUND_START, newest first: { date, amount, type: 'in' | 'out' | 'back', e }. */
   function fundMoves() {
     const ins = datedExpenses().filter((e) => e.category === FUNDS && !isMonthly(e) && e.date >= FUND_START);
-    return [...ins.map((e) => ({ date: e.date, amount: e.amount, type: 'in', e })),
+    // the money is in the fund from the day it was written, also for a booking still to come (decision 91)
+    const written = (e) => { const day = todayFrom(e.createdAt); return day > FUND_START ? day : FUND_START; };
+    return [...ins.map((e) => ({ date: written(e), amount: e.amount, type: 'in', e })),
       ...fundCosts().map((e) => ({ date: e.date, amount: e.amount, type: 'out', e })),
       ...loans().flatMap((e) => e.paybacks.map((p) => ({ ...p, type: 'back', e })))]
       .sort((a, b) => b.date.localeCompare(a.date) || b.e.createdAt.localeCompare(a.e.createdAt));
@@ -249,7 +253,7 @@
     syncSoon();
   }
 
-  // ---------------------------------------------------------------- sharing with her other devices
+  // ---------------------------------------------------------------- sharing with the other devices
   // Collection `expenses` in the villa cloud, one document per expense, laid out like the bookings (docs/SYNC.md): id, updatedAt,
   // version, data (the record as text) or deleted, changedAt (server time). The villa app never reads or writes it. The same
   // villa login is used (decision 43), so the security rules of the cloud must allow `expenses` (docs/SYNC.md).
@@ -431,13 +435,13 @@
 
   function sharingText() {
     const waiting = unsentExpenses().length;
-    if (expStatus.state === 'denied') return 'Not shared with your other devices yet: the sharing of expenses is not switched on in the cloud.';
+    if (expStatus.state === 'denied') return 'Not shared with the other devices yet: the sharing of expenses is not switched on in the cloud.';
     if (expStatus.state === 'old') return 'Close the app and open it twice to update it.';
-    if (waiting) return `${count(waiting, 'expense change')} waiting to be shared with your other devices.`;
-    if (expStatus.state === 'offline') return 'No internet now. News from your other devices comes later.';
+    if (waiting) return `${count(waiting, 'expense change')} waiting to be shared with the other devices.`;
+    if (expStatus.state === 'offline') return 'No internet now. News from the other devices comes later.';
     if (expStatus.state === 'error') return 'Sharing expenses does not work right now. Trying again soon.';
     if (!expStatus.checked) return 'Checking…';
-    return `Shared with your other devices. Checked at ${pad(expStatus.checked.getHours())}:${pad(expStatus.checked.getMinutes())}.`;
+    return `Shared with the other devices. Checked at ${pad(expStatus.checked.getHours())}:${pad(expStatus.checked.getMinutes())}.`;
   }
 
   // ---------------------------------------------------------------- backup, import, CSV (expenses only)
@@ -448,7 +452,7 @@
   }
 
   function csvText() {
-    const rows = datedExpenses().sort(byExpenseDate).map((e) => {
+    const rows = store.expenses.map(dated).sort(byExpenseDate).map((e) => {
       const b = e.bookingId ? findBooking(e.bookingId) : null;
       return [e.date, categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by the owner')];
     });
@@ -719,6 +723,7 @@
     const amount = parseMoney(d.amountText);
     const booking = findBooking(d.bookingId);
     const own = !booking && d.kind === 'own';
+    if (d.bookingId && !booking) { await tell('Not saved', 'This booking was deleted on another device.'); return; }
     if (booking) d.date = booking.startDate;
     if (!(amount > 0)) { document.getElementById('e-amount').textContent = 'Write the amount, for example 45000 or 45k.'; return; }
     const tooEarly = `The fund started on ${dayLabel(FUND_START, true)}. Choose that day or later.`;
@@ -776,6 +781,21 @@
   }
 
   // ---------------------------------------------------------------- hooks used by app.js
+
+  /** Added to the question before a booking is deleted: what happens to its expenses. */
+  function deleteNote(b) {
+    const list = expensesOf(b.id);
+    if (!list.length) return '';
+    const inFund = fundMoves().filter((m) => m.type === 'in' && m.e.bookingId === b.id).reduce((n, m) => n + m.amount, 0);
+    return `Its ${count(list.length, 'expense')} (${fullMoney(sum(list))}) ${list.length === 1 ? 'is' : 'are'} deleted too.`
+      + (inFund ? ` ${fullMoney(inFund)} comes off the fund.` : '')
+      + (isCancelled(b) ? '' : ' To keep them, use "Mark as cancelled" instead.');
+  }
+
+  /** After a booking is deleted: its expenses go too. One left behind by a problem counts nowhere (`isLive`). */
+  async function afterDelete(id) {
+    for (const e of expensesOf(id)) await deleteExpense(e.id);
+  }
 
   /** Under the details of a booking: its expenses and what is left. */
   function detail(b) {
@@ -911,8 +931,8 @@
 
   function backup() {
     return h('div', { class: 'ext-backup' },
-      h('h3', { class: 'part' }, 'Your expenses'),
-      h('p', { class: 'muted' }, 'Shared with the other devices. Make a backup of them too: the bookings '
+      h('h3', { class: 'part' }, OWNER ? 'Your expenses' : 'Expenses'),
+      h('p', { class: 'muted' }, 'Make a backup of them too: the bookings '
         + 'are backed up above.'),
       h('p', { class: 'sync-line' }, sharingText()),
       h('p', { class: 'muted' }, `${count(store.expenses.length, 'expense')} · Last backup: ${store.meta.lastBackup
@@ -994,9 +1014,11 @@
     formField,
     formErrors,
     afterSave,
+    deleteNote,
+    afterDelete,
     overall: ({ received }) => {                  // the Overall card of Charts (owner only): expenses and the profit so far
       if (!OWNER) return null;
-      const spent = sumNet(store.expenses);
+      const spent = sumNet(store.expenses.filter(isLive));
       const real = received - spent;
       return [h('div', { class: 'totals' }, tile('Spent', chartMoney(spent)), tile('Real profit', chartMoney(real)),
         tile('Margin', received > 0 ? Math.round(real / received * 100) + '%' : '–'))];

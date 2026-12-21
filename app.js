@@ -9,7 +9,8 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, dayMark, calTop, overall, cardTop, cardBadges) before this file. This page defines none, so nothing below changes for it.
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, dayMark, calTop, overall, cardTop, cardBadges,
+// deleteNote, afterDelete) before this file. Both pages load p7k2m/ext.js; without it the app still works, only without expenses.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
 const DATA_VERSION = 3;                // bump + add a migration when the record changes
@@ -1564,11 +1565,13 @@ async function restoreBooking(b) {
 }
 
 async function confirmDelete(b, back) {
-  const ok = await ask('Delete this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It is deleted on all your devices. This cannot be undone.`,
+  const note = ext.deleteNote?.(b) || '';
+  const ok = await ask('Delete this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It is deleted on all your devices.${note ? ' ' + note : ''} This cannot be undone.`,
     [{ label: 'Delete', value: true, cls: 'danger' }]);
   if (!ok) return;
   try {
     await deleteBooking(b.id);
+    await ext.afterDelete?.(b.id);
     go({ name: back });
     toast('Deleted');
   } catch (e) {
