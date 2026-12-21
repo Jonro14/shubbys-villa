@@ -657,7 +657,7 @@ function go(screen) {
 }
 
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
-  signin: signinScreen, extras: extrasScreen, ...ext.screens };
+  signin: signinScreen, extras: extrasScreen, extrasHistory: extrasHistoryScreen, ...ext.screens };
 const TABS = [['calendar', 'Calendar'], ['list', 'List'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
 
 function render() {
@@ -781,6 +781,37 @@ function extraBoxes(list, onTap) {
   return order.length ? order.map((x) => extraBox(x, onTap && (() => onTap(x)))) : h('p', { class: 'muted' }, 'Nothing here yet.');
 }
 
+/** Open costs (something still to pay back) and settled ones (history). */
+const extrasOpen = (list) => list.filter((x) => extraLeft(x) > 0);
+const extrasSettled = (list) => list.filter((x) => extraLeft(x) === 0);
+
+/** The history of settled costs: small quiet lines, newest month first. `onTap` (only a page that can change them) opens one. */
+function extraHistoryLines(list, onTap) {
+  const order = [...list].sort((a, b) => b.month.localeCompare(a.month) || a.id.localeCompare(b.id));
+  return order.map((x) => {
+    const parts = [h('span', { class: 'hist-what' }, x.note || 'Monthly expense', h('small', null, monthName(x.month))), h('b', null, chartMoney(x.amount))];
+    return onTap ? h('button', { type: 'button', class: 'hist-line', onclick: () => onTap(x) }, parts) : h('div', { class: 'hist-line' }, parts);
+  });
+}
+
+/** What the main page shows: a summary and the boxes of the open costs, then a quiet button to the history. */
+function extraOpenList(list, onTap, openHistory) {
+  const open = extrasOpen(list);
+  const settled = extrasSettled(list);
+  return [open.length ? extraFigures(extraSums(open)) : null,
+    open.length ? extraBoxes(open, onTap) : h('p', { class: 'muted' }, 'Nothing to pay back.'),
+    settled.length ? button(`History (${settled.length} paid back)`, openHistory, 'quiet') : null];
+}
+
+/** The history page: only for looking and checking. */
+function extraHistoryPage(list, onTap, back) {
+  const settled = extrasSettled(list);
+  return [header('History', back), h('main', null,
+    h('p', { class: 'muted' }, 'Costs that are fully paid back.'),
+    h('div', { class: 'totals' }, tile('Total paid back', chartMoney(settled.reduce((n, x) => n + x.amount, 0))), tile('Costs', String(settled.length))),
+    settled.length ? extraHistoryLines(settled, onTap) : h('p', { class: 'muted' }, 'Nothing here yet.'))];
+}
+
 /** Above the calendar: one slim box, shown only when the list is not empty. */
 function extrasBox() {
   const list = state.meta.extras;
@@ -797,8 +828,11 @@ function extrasScreen() {
   const list = state.meta.extras;
   return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
     h('p', { class: 'muted' }, 'Costs that were paid first. They are paid back little by little.'),
-    list.length ? extraFigures(extraSums(list)) : null,
-    extraBoxes(list))];
+    extraOpenList(list, null, () => go({ name: 'extrasHistory' })))];
+}
+
+function extrasHistoryScreen() {
+  return extraHistoryPage(state.meta.extras, null, () => go({ name: 'extras' }));
 }
 
 // ---------------------------------------------------------------- list screen

@@ -513,10 +513,16 @@
     const list = monthlyAll().map(asExtra);
     return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
       h('p', { class: 'muted' }, 'Costs you paid first and get back little by little. Peace sees this list too.'),
-      list.length ? extraFigures(extraSums(list)) : null,
-      extraBoxes(list, (x) => openExpense(store.expenses.find((e) => e.id === x.id))),
+      extraOpenList(list, editExtra, () => go({ name: 'monthExpensesHistory', month })),
       button('Add a monthly expense', () => openExpense(null, '', month), 'primary'),
       h('p', { class: 'muted' }, 'An expense for one booking: open that booking and add it there.'))];
+  }
+
+  const editExtra = (x) => openExpense(store.expenses.find((e) => e.id === x.id));
+
+  /** The history of fully paid back costs: small lines, tap one to check or change it. */
+  function monthHistoryScreen() {
+    return extraHistoryPage(monthlyAll().map(asExtra), editExtra, () => go({ name: 'monthExpenses', month: state.screen.month }));
   }
 
   // ---------------------------------------------------------------- add / edit form
@@ -630,7 +636,7 @@
     const back = backTarget();
     draft = null;
     go(back);
-    toast('Saved');
+    toast(!expense.bookingId && expense.paidBack >= expense.amount ? 'Saved. Moved to history' : 'Saved');
   }
 
   async function confirmDeleteExpense() {
@@ -830,7 +836,7 @@
     dbName: 'shubbys_villa_ext',              // this app's own copy of the bookings: NEVER rename
     title: "Shubby's Villa +",
     formScreens: ['expenseForm'],
-    screens: { expenseForm: expenseFormScreen, monthExpenses: monthExpensesScreen },
+    screens: { expenseForm: expenseFormScreen, monthExpenses: monthExpensesScreen, monthExpensesHistory: monthHistoryScreen },
     afterSync,
     formValues,
     formField,
