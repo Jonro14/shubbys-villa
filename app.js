@@ -749,7 +749,7 @@ function card(b) {
 
 // ---------------------------------------------------------------- costs to pay back to the owner (boxes and history, Funds tab)
 // Big costs that are paid first and paid back little by little from the villa's fund. The data lives in ext.js; these are the
-// pieces it draws with: { id, month, amount, paidBack, note }.
+// pieces it draws with: { id, date, amount, paidBack, note }.
 
 const extraLeft = (x) => Math.max(0, x.amount - x.paidBack);
 
@@ -773,16 +773,16 @@ function extraBox(x, onTap) {
   filled.style.width = Math.round(Math.min(x.paidBack, x.amount) / x.amount * 100) + '%';     // not a style="" attribute: the page's security policy refuses those
   const parts = [
     h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, x.note || 'Extra cost'),
-      h('span', { class: 'tag' }, monthName(x.month))),
+      h('span', { class: 'tag' }, dayLabel(x.date, true))),
     extraFigures(extraSums([x])),
     h('span', { class: 'extra-bar', 'aria-hidden': 'true' }, filled)];
   const cls = 'card extra' + (extraLeft(x) ? '' : ' past');
   return onTap ? h('button', { type: 'button', class: cls, onclick: onTap }, parts) : h('div', { class: cls }, parts);
 }
 
-/** Boxes of a list: what is still to pay back first, then the settled ones; newest month first. */
+/** Boxes of a list: what is still to pay back first, then the settled ones; newest first. */
 function extraBoxes(list, onTap) {
-  const order = [...list].sort((a, b) => (extraLeft(b) > 0) - (extraLeft(a) > 0) || b.month.localeCompare(a.month) || a.id.localeCompare(b.id));
+  const order = [...list].sort((a, b) => (extraLeft(b) > 0) - (extraLeft(a) > 0) || b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   return order.length ? order.map((x) => extraBox(x, onTap && (() => onTap(x)))) : h('p', { class: 'muted' }, 'Nothing here yet.');
 }
 
@@ -790,11 +790,11 @@ function extraBoxes(list, onTap) {
 const extrasOpen = (list) => list.filter((x) => extraLeft(x) > 0);
 const extrasSettled = (list) => list.filter((x) => extraLeft(x) === 0);
 
-/** The history of settled costs: small quiet lines, newest month first. `onTap` opens one. */
+/** The history of settled costs: small quiet lines, newest first. `onTap` opens one. */
 function extraHistoryLines(list, onTap) {
-  const order = [...list].sort((a, b) => b.month.localeCompare(a.month) || a.id.localeCompare(b.id));
+  const order = [...list].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   return order.map((x) => {
-    const parts = [h('span', { class: 'hist-what' }, x.note || 'Extra cost', h('small', null, monthName(x.month))), h('b', null, chartMoney(x.amount))];
+    const parts = [h('span', { class: 'hist-what' }, x.note || 'Extra cost', h('small', null, dayLabel(x.date, true))), h('b', null, chartMoney(x.amount))];
     return onTap ? h('button', { type: 'button', class: 'hist-line', onclick: () => onTap(x) }, parts) : h('div', { class: 'hist-line' }, parts);
   });
 }
