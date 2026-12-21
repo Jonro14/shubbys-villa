@@ -794,13 +794,17 @@ function extraHistoryLines(list, onTap) {
   });
 }
 
-/** What the main page shows: a summary and the boxes of the open costs, then a quiet button to the history. */
-function extraOpenList(list, onTap, openHistory) {
+/** What the main page shows: a summary and the boxes of the open costs. */
+function extraOpenList(list, onTap) {
   const open = extrasOpen(list);
-  const settled = extrasSettled(list);
   return [open.length ? extraFigures(extraSums(open)) : null,
-    open.length ? extraBoxes(open, onTap) : h('p', { class: 'muted' }, 'Nothing to pay back.'),
-    settled.length ? button(`History (${settled.length} paid back)`, openHistory, 'quiet') : null];
+    open.length ? extraBoxes(open, onTap) : h('p', { class: 'muted' }, 'Nothing to pay back.')];
+}
+
+/** The button to the history: the LAST thing on the page, only when something is in the history. */
+function extraHistoryButton(list, openHistory) {
+  const settled = extrasSettled(list);
+  return settled.length ? button(`History (${settled.length} paid back)`, openHistory, 'secondary') : null;
 }
 
 /** The history page: only for looking and checking. */
@@ -828,7 +832,8 @@ function extrasScreen() {
   const list = state.meta.extras;
   return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
     h('p', { class: 'muted' }, 'Costs that were paid first. They are paid back little by little.'),
-    extraOpenList(list, null, () => go({ name: 'extrasHistory' })))];
+    extraOpenList(list, null),
+    extraHistoryButton(list, () => go({ name: 'extrasHistory' })))];
 }
 
 function extrasHistoryScreen() {

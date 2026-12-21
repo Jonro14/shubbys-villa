@@ -513,9 +513,10 @@
     const list = monthlyAll().map(asExtra);
     return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
       h('p', { class: 'muted' }, 'Costs you paid first and get back little by little. Peace sees this list too.'),
-      extraOpenList(list, editExtra, () => go({ name: 'monthExpensesHistory', month })),
+      extraOpenList(list, editExtra),
       button('Add a monthly expense', () => openExpense(null, '', month), 'primary'),
-      h('p', { class: 'muted' }, 'An expense for one booking: open that booking and add it there.'))];
+      h('p', { class: 'muted' }, 'An expense for one booking: open that booking and add it there.'),
+      extraHistoryButton(list, () => go({ name: 'monthExpensesHistory', month })))];
   }
 
   const editExtra = (x) => openExpense(store.expenses.find((e) => e.id === x.id));
