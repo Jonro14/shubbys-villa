@@ -579,13 +579,21 @@
       findBooking(d.bookingId) ? field('Category', select, newCategory) : field('Paid back so far (TZS)',
         h('input', { id: 'f-paidBack', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 0 or 100k',
           value: d.paidBackText, oninput: (e) => { d.paidBackText = e.target.value; } }),
-      h('div', { class: 'error', id: 'e-paidBack' })),
+      [h('div', { class: 'error', id: 'e-paidBack' }), button('All paid back', paidBackAll, 'secondary')]),
       d.forBooking ? field('For which booking?', bookingSelect, findBooking(d.bookingId)
         ? h('p', { class: 'muted' }, 'It is counted on the day this booking starts.') : null) : null,
       findBooking(d.bookingId) ? null : field('Month', monthSelect(d)),
       field('Note', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note, oninput: (e) => { d.note = e.target.value; } })),
       d.id ? button('Delete this expense', confirmDeleteExpense, 'danger-outline') : null),
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
+  }
+
+  /** "All paid back": the whole amount is paid back, saved at once. */
+  function paidBackAll() {
+    const amount = parseMoney(draft.amountText);
+    if (!(amount > 0)) { document.getElementById('e-amount').textContent = 'Write the amount first, for example 45000 or 45k.'; return; }
+    draft.paidBackText = String(amount);
+    submitExpense();
   }
 
   async function submitExpense() {
