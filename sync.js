@@ -214,6 +214,63 @@ async function send(id) {
   return took;
 }
 
+// ---------------------------------------------------------------- the monthly costs to pay back (read only)
+// Collection `extras`: one document per cost with only { id, month, amount, paidBack, note } in `data` (same layout as the
+// bookings). Written by another page (docs/SYNC.md), only READ here. A page that keeps its own copy sets ext.ownsExtras.
+
+let extrasFull = false;                 // the first run of a session reads the whole (small) list, later runs only the news
+
+function parseExtraDoc(doc) {
+  const f = doc.fields || {};
+  const id = f.id?.stringValue;
+  const at = f.updatedAt?.stringValue;
+  if (!id || !at) return null;
+  const entry = { id, at, changed: f.changedAt?.timestampValue || null, extra: null };
+  if (f.deleted?.booleanValue) return entry;
+  if ((Number(f.version?.integerValue) || 1) > 1) return null;      // written by a newer app: leave it alone
+  try {
+    const d = JSON.parse(f.data.stringValue);
+    const amount = Math.round(Number(d.amount));
+    if (!/^\d{4}-\d{2}$/.test(d.month) || !(amount > 0)) return null;
+    const paidBack = Math.min(amount, Math.max(0, Math.round(Number(d.paidBack)) || 0));
+    return { ...entry, extra: { id, at, month: d.month, amount, paidBack, note: cleanText(d.note) } };
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Never throws: a problem here must not disturb the bookings. */
+async function syncExtras() {
+  if (ext.ownsExtras || state.safeMode) return;
+  try {
+    const query = { from: [{ collectionId: 'extras' }], orderBy: [{ field: { fieldPath: 'changedAt' } }] };
+    const cursor = extrasFull ? state.meta.extrasCursor : null;
+    if (cursor) {
+      query.where = { fieldFilter: { field: { fieldPath: 'changedAt' }, op: 'GREATER_THAN',
+        value: { timestampValue: new Date(millis(cursor) - OVERLAP).toISOString() } } };
+    }
+    const rows = await cloud(`${DOCS}:runQuery`, { structuredQuery: query });
+    const entries = rows.map((row) => row.document && parseExtraDoc(row.document)).filter(Boolean);
+    extrasFull = true;
+    const byId = new Map(state.meta.extras.map((x) => [x.id, x]));
+    let changed = false;
+    for (const e of entries) {
+      const old = byId.get(e.id);
+      if (old && !isLater(e.at, old.at)) continue;
+      if (e.extra) byId.set(e.id, e.extra);
+      else if (!byId.delete(e.id)) continue;
+      changed = true;
+    }
+    const newest = newestChange(state.meta.extrasCursor, entries);
+    if (newest !== state.meta.extrasCursor) await setMeta('extrasCursor', newest);
+    if (!changed) return;
+    await setMeta('extras', [...byId.values()]);
+    refresh();
+  } catch (e) {
+    if (!e.offline) console.warn('Monthly list not read', e.message);
+  }
+}
+
 // ---------------------------------------------------------------- free dates for the public page (decision 75)
 // ONE document, `availability/busy`: only the busy dates, never a name or a number. Anyone may read it (the public page does),
 // only the villa login may write it (docs/SYNC.md). Cancelled bookings are not in it, the leaving day of a sleep-over is free.
@@ -304,7 +361,10 @@ function syncNow() {
           failure = e;
         }
         // The extra data goes its own way: a failed bookings run must not stop it (no use without sign-in or internet).
-        if (!failure?.signIn && !failure?.offline) await ext.afterSync?.();
+        if (!failure?.signIn && !failure?.offline) {
+          await ext.afterSync?.();
+          await syncExtras();
+        }
         if (failure) throw failure;
       } while (syncWanted);
     } catch (e) {

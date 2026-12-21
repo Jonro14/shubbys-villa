@@ -395,7 +395,8 @@ let db = null;
 const state = {
   bookings: [],
   meta: { customServices: [], customNames: [], lastBackup: null, appVersion: null,
-    account: null, sync: null, deleted: {} },        // sharing, see sync.js
+    account: null, sync: null, deleted: {},          // sharing, see sync.js
+    extras: [], extrasCursor: null },                // the list of monthly costs, see sync.js
   safeMode: false,
   version: '',
   screen: { name: 'calendar' },
@@ -656,7 +657,7 @@ function go(screen) {
 }
 
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
-  signin: signinScreen, ...ext.screens };
+  signin: signinScreen, extras: extrasScreen, ...ext.screens };
 const TABS = [['calendar', 'Calendar'], ['list', 'List'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
 
 function render() {
@@ -738,6 +739,66 @@ function card(b) {
     h('span', { class: 'tag-pair' }, isCancelled(b) ? h('span', { class: 'tag cancelled-tag' }, 'Cancelled') : null, serviceTag(b.service))),
   h('span', { class: 'card-row' }, h('span', { class: 'card-name' }, b.clientName || '(no name)'), ext.cardTop?.(b)),
   h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), ext.cardBadges ? ext.cardBadges(b) : badge(b)));
+}
+
+// ---------------------------------------------------------------- monthly costs to pay back (read only here)
+// Big costs that are paid first and paid back little by little from the villa's fund. This page only SHOWS them:
+// `state.meta.extras` is the list that sync.js copies from the cloud: { id, at, month, amount, paidBack, note }.
+// Nothing else about them (no kind, no booking) ever reaches this page.
+
+const extraLeft = (x) => Math.max(0, x.amount - x.paidBack);
+
+/** Total, paid back and still to pay back, of a list. */
+function extraSums(list) {
+  const amount = list.reduce((n, x) => n + x.amount, 0);
+  const paidBack = list.reduce((n, x) => n + Math.min(x.paidBack, x.amount), 0);
+  return { amount, paidBack, left: amount - paidBack };
+}
+
+/** The three figures of one cost or of many. */
+function extraFigures({ amount, paidBack, left }) {
+  return h('div', { class: 'totals' },
+    tile('Total', chartMoney(amount)), tile('Paid back', chartMoney(paidBack)),
+    h('span', { class: left > 0 ? 'owed' : 'settled' }, h('small', null, 'Still to pay back'), h('b', null, chartMoney(left))));
+}
+
+/** A box like a booking box. `onTap` (only a page that can change them) opens it. */
+function extraBox(x, onTap) {
+  const filled = h('i');
+  filled.style.width = Math.round(Math.min(x.paidBack, x.amount) / x.amount * 100) + '%';     // not a style="" attribute: the page's security policy refuses those
+  const parts = [
+    h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, x.note || 'Monthly expense'),
+      h('span', { class: 'tag' }, monthName(x.month))),
+    extraFigures(extraSums([x])),
+    h('span', { class: 'extra-bar', 'aria-hidden': 'true' }, filled)];
+  const cls = 'card extra' + (extraLeft(x) ? '' : ' past');
+  return onTap ? h('button', { type: 'button', class: cls, onclick: onTap }, parts) : h('div', { class: cls }, parts);
+}
+
+/** Boxes of a list: what is still to pay back first, then the settled ones; newest month first. */
+function extraBoxes(list, onTap) {
+  const order = [...list].sort((a, b) => (extraLeft(b) > 0) - (extraLeft(a) > 0) || b.month.localeCompare(a.month) || a.id.localeCompare(b.id));
+  return order.length ? order.map((x) => extraBox(x, onTap && (() => onTap(x)))) : h('p', { class: 'muted' }, 'Nothing here yet.');
+}
+
+/** Above the calendar: one slim box, shown only when the list is not empty. */
+function extrasBox() {
+  const list = state.meta.extras;
+  if (!list.length) return null;
+  const left = extraSums(list).left;
+  return h('button', { type: 'button', class: 'card month-box', onclick: () => go({ name: 'extras' }),
+    'aria-label': `Monthly expenses, still to pay back ${fullMoney(left)}` },
+  h('span', { class: 'month-box-label' }, 'Monthly expenses'),
+  h('span', { class: 'badge ' + (left > 0 ? 'due' : 'paid') }, left > 0 ? shortMoney(left) : 'Paid back'),
+  h('span', { class: 'month-box-go', 'aria-hidden': 'true' }, '›'));
+}
+
+function extrasScreen() {
+  const list = state.meta.extras;
+  return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
+    h('p', { class: 'muted' }, 'Costs that were paid first. They are paid back little by little.'),
+    list.length ? extraFigures(extraSums(list)) : null,
+    extraBoxes(list))];
 }
 
 // ---------------------------------------------------------------- list screen
@@ -954,7 +1015,7 @@ function calendarScreen() {
       button('‹', () => showMonth(addMonths(month, -1)), 'round', { 'aria-label': 'Previous month' }),
       h('h2', null, monthName(month)),
       button('›', () => showMonth(addMonths(month, 1)), 'round', { 'aria-label': 'Next month' })),
-    ext.calTop?.(month),
+    ext.calTop ? ext.calTop(month) : extrasBox(),
     h('div', { class: 'cal-grid' },
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', { class: 'weekday' }, d)),
       cells),
