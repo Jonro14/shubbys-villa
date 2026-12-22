@@ -35,8 +35,9 @@
   const backTo = (e) => 'Paid back to ' + e.paidBy;      // the line of the paybacks among the totals by category
   const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
   const EXTRA = 'Extra expenses';                       // category of every cost of the Funds section; not a choice
-  const OWN = 'Monthly expenses';                       // stored category of the owner's own-money expenses: NEVER rename; not a choice
+  const OWN = 'Monthly expenses';                       // stored category of the owner's own-money expenses without a category (all before v42): NEVER rename; not a choice
   const OWN_NAME = 'General Expenses';                  // the name she sees for them (decision 94)
+  const OWN_KINDS = ['Gas', 'Wifi', 'Pool', 'Water'];   // categories of the general expenses, + the ones she adds (decision 95)
   const BACKUP_DAYS = 30;
   const KIND_COLOURS = 8;                                // colours for the kinds in Charts (bar-cat0..7), then they repeat
   const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
@@ -120,6 +121,9 @@
   /** Without a booking: a cost of the Funds section, or the owner's own (`isOwn`). */
   const isMonthly = (e) => !e.bookingId;
   const isOwn = (e) => e.kind === 'own' && !e.bookingId;
+  /** The category of a general expense ('' = none, the older ones), and the ones to choose from. */
+  const ownKind = (e) => (e.category === OWN ? '' : e.category);
+  const ownKinds = () => unique([...OWN_KINDS, ...store.expenses.filter(isOwn).map(ownKind)]);
   const ownOf = (month) => store.expenses.filter((e) => isOwn(e) && e.date.startsWith(month)).sort(byExpenseDate).reverse();
   const loans = () => store.expenses.filter((e) => isMonthly(e) && e.kind === 'loan');
   /** The workers' page never shows nor keeps the owner's own expenses (decision 87). */
@@ -460,7 +464,7 @@
   function csvText() {
     const rows = store.expenses.map(dated).sort(byExpenseDate).map((e) => {
       const b = e.bookingId ? findBooking(e.bookingId) : null;
-      return [e.date, categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN_NAME : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by ' + e.paidBy)];
+      return [e.date, (isOwn(e) && ownKind(e)) || categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN_NAME : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by ' + e.paidBy)];
     });
     const lines = [['Date', 'Category', 'Amount', 'Paid back', 'Note', 'Booking'], ...rows].map((row) => row.map(csvCell).join(','));
     return '﻿' + lines.join('\r\n') + '\r\n';
@@ -562,7 +566,7 @@
       h('p', { class: 'muted' }, 'Paid with your own money (wifi, allowance...). They come off your profit. Only you see them.'),
       h('div', { class: 'totals' }, tile(monthName(month), fullMoney(sum(list)))),
       button('Add a general expense', () => openExpense(null, { kind: 'own', month }), 'primary'),
-      list.length ? list.map((e) => line(e.note || 'Expense', dayLabel(e.date), chartMoney(e.amount), 'out', () => openExpense(e)))
+      list.length ? list.map((e) => line(e.note || ownKind(e) || 'Expense', dayLabel(e.date) + (e.note && ownKind(e) ? ` · ${ownKind(e)}` : ''), chartMoney(e.amount), 'out', () => openExpense(e)))
         : h('p', { class: 'muted' }, 'Nothing in this month yet.'))];
   }
 
@@ -641,8 +645,8 @@
     draft = expense ? { ...expense, amountText: String(expense.amount), paidBackText: expense.kind === 'loan' && expense.paidBack ? String(expense.paidBack) : '',
       newCategory: '', backDay: state.today }
       : { id: '', date: month === state.today.slice(0, 7) ? state.today : month + '-01', backDay: state.today, amountText: '', paidBackText: '',
-        category: bookingId ? CATEGORIES[0] : FUND_KINDS[0], newCategory: '', note: '', bookingId, kind, paidBy: PAYERS[0] };
-    if ([EXTRA, OWN].includes(draft.category)) draft.category = 'Other';       // chosen again if it is moved to a booking
+        category: bookingId ? CATEGORIES[0] : kind === 'own' ? '' : FUND_KINDS[0], newCategory: '', note: '', bookingId, kind, paidBy: PAYERS[0] };
+    if ([EXTRA, OWN].includes(draft.category)) draft.category = draft.kind === 'own' ? '' : 'Other';       // chosen again if it is moved to a booking
     draft.forBooking = Boolean(findBooking(draft.bookingId));
     if (draft.forBooking) draft.kind = 'fund';                // the first choice if it is moved out of its booking
     go({ name: 'expenseForm', back: state.screen });          // where to go back to: the booking page, Funds or the month's page
@@ -664,18 +668,18 @@
     const d = draft;
     const back = backTarget();
     const booking = findBooking(d.bookingId);
-    const options = booking ? categoryOptions() : fundKinds();
-    if (d.category !== NEW_OPTION && !options.includes(d.category)) d.category = 'Other';       // moved in or out of a booking
+    const own = !booking && d.kind === 'own';
+    const options = booking ? categoryOptions() : own ? ownKinds() : fundKinds();
+    if (d.category !== NEW_OPTION && !options.includes(d.category)) d.category = own ? '' : 'Other';       // moved in or out of a booking
     const bookings = [...state.bookings].sort(byDate).reverse();
     const select = h('select', {
       id: 'f-category',
       value: d.category,
       onchange: (e) => { d.category = e.target.value; render(); },
-    }, options.map((o) => h('option', { value: o }, o)), h('option', { value: NEW_OPTION }, 'New category (write it)'));
+    }, d.category === '' ? h('option', { value: '' }, 'Choose') : null, options.map((o) => h('option', { value: o }, o)), h('option', { value: NEW_OPTION }, 'New category (write it)'));
     const newCategory = d.category === NEW_OPTION
       ? h('input', { id: 'f-newCategory', type: 'text', placeholder: 'Category name', value: d.newCategory,
         oninput: (e) => { d.newCategory = e.target.value; } }) : null;
-    const own = !booking && d.kind === 'own';
     const NO_BOOKING = '#own';                              // value of the choice "my own money" (the owner's page only)
     const bookingSelect = h('select', { id: 'f-booking', value: d.bookingId || (own ? NO_BOOKING : ''), onchange: (ev) => {
       const { value } = ev.target;
@@ -710,11 +714,11 @@
         [h('div', { class: 'error', id: 'e-paidBack' }),
           (d.paybacks || []).map((p) => h('p', { class: 'muted' }, `${dayLabel(p.date, true)}: ${fullMoney(p.amount)}`)),
           backDay, button('All paid back', paidBackAll, 'secondary')]),
-      booking || d.kind !== 'fund' ? null : field('Category', select, newCategory),
+      booking || d.kind === 'loan' ? null : field('Category', select, [newCategory, h('div', { class: 'error', id: 'e-category' })]),
       d.forBooking ? field('For which booking?', bookingSelect, booking
         ? h('p', { class: 'muted' }, 'It is counted on the day this booking starts.') : null) : null,
       field(booking ? 'Note' : 'What for?', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note,
-        placeholder: own ? 'e.g. Wifi' : booking ? '' : 'e.g. Umeme', oninput: (ev) => { d.note = ev.target.value; } })),
+        placeholder: own ? '' : booking ? '' : 'e.g. Umeme', oninput: (ev) => { d.note = ev.target.value; } })),
       d.id ? button('Delete this expense', confirmDeleteExpense, 'danger-outline') : null),
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
   }
@@ -752,10 +756,16 @@
         paybacks = [...paybacks, { date: d.backDay, amount: more }];
       }
     }
+    // a general expense needs its category; an older one without it may stay so
+    if (own && !(d.category === NEW_OPTION ? cleanText(d.newCategory) : d.category || store.expenses.some((e) => e.id === d.id && isOwn(e)))) {
+      document.getElementById('e-category').textContent = d.category === NEW_OPTION ? 'Write the category.' : 'Choose the category.';
+      return;
+    }
     let category = d.category === NEW_OPTION ? cleanText(d.newCategory) || 'Other' : d.category;
-    category = (booking ? categoryOptions() : fundKinds()).find((o) => o.toLowerCase() === category.toLowerCase()) || category;   // 'household' = 'Household'
+    category = (booking ? categoryOptions() : own ? ownKinds() : fundKinds()).find((o) => o.toLowerCase() === category.toLowerCase()) || category;   // 'household' = 'Household'
     category = fundsName(category);
-    if (!booking && d.kind !== 'fund') category = own ? OWN : EXTRA;
+    if (own && !category) category = OWN;
+    else if (!booking && d.kind === 'loan') category = EXTRA;
     else if ([EXTRA, OWN, OWN_NAME].some((c) => c.toLowerCase() === category.toLowerCase())) category = 'Other';
     const now = new Date().toISOString();
     const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, paidBackBase: d.paidBackBase, paidBy: d.paidBy, paybacks, category, note: d.note, bookingId: booking || d.kind === 'loan' ? d.bookingId : '', kind: booking ? 'loan' : d.kind,
