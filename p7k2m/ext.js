@@ -35,7 +35,8 @@
   const backTo = (e) => 'Paid back to ' + e.paidBy;      // the line of the paybacks among the totals by category
   const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
   const EXTRA = 'Extra expenses';                       // category of every cost of the Funds section; not a choice
-  const OWN = 'Monthly expenses';                       // category of the owner's own-money expenses; not a choice
+  const OWN = 'Monthly expenses';                       // stored category of the owner's own-money expenses: NEVER rename; not a choice
+  const OWN_NAME = 'General Expenses';                  // the name she sees for them (decision 94)
   const BACKUP_DAYS = 30;
   const KIND_COLOURS = 8;                                // colours for the kinds in Charts (bar-cat0..7), then they repeat
   const DEFAULT_KIND = 'Peace';                          // the kind drawn at first
@@ -114,7 +115,7 @@
   const datedExpenses = () => store.expenses.filter(isLive).map(dated);
 
   const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.filter((e) => e.bookingId).map((e) => e.category)].map(fundsName))
-    .filter((c) => c !== EXTRA && c !== OWN);       // not choices: costs without a booking have them
+    .filter((c) => c !== EXTRA && c !== OWN && c !== OWN_NAME);       // not choices: costs without a booking have them
   const expensesOf = (bookingId) => store.expenses.filter((e) => e.bookingId === bookingId).sort(byExpenseDate);
   /** Without a booking: a cost of the Funds section, or the owner's own (`isOwn`). */
   const isMonthly = (e) => !e.bookingId;
@@ -158,7 +159,7 @@
     : Math.max(0, e.amount - e.paidBack));
   const sumNet = (list) => list.reduce((total, e) => total + netOf(e), 0);
   /** The category shown: without a booking it is fixed; the stored one is not rewritten. */
-  const categoryOf = (e) => (isOwn(e) ? OWN : isMonthly(e) ? EXTRA : e.category);
+  const categoryOf = (e) => (isOwn(e) ? OWN_NAME : isMonthly(e) ? EXTRA : e.category);
   /** A cost to pay back in the shape of the villa app's boxes (app.js extraBox). */
   const asExtra = (e) => ({ id: e.id, date: dated(e).date, amount: e.amount, paidBack: e.paidBack, note: e.note, by: e.paidBy });
   const bookingLabel = (b) => `${rangeLabel(b)} · ${b.clientName || b.service}`;
@@ -459,7 +460,7 @@
   function csvText() {
     const rows = store.expenses.map(dated).sort(byExpenseDate).map((e) => {
       const b = e.bookingId ? findBooking(e.bookingId) : null;
-      return [e.date, categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by ' + e.paidBy)];
+      return [e.date, categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN_NAME : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by ' + e.paidBy)];
     });
     const lines = [['Date', 'Category', 'Amount', 'Paid back', 'Note', 'Booking'], ...rows].map((row) => row.map(csvCell).join(','));
     return '﻿' + lines.join('\r\n') + '\r\n';
@@ -547,8 +548,8 @@
   function calTop(month) {
     const total = sum(ownOf(month));
     return h('button', { type: 'button', class: 'card month-box', onclick: () => go({ name: 'monthExpenses', month }),
-      'aria-label': `Monthly expenses, ${monthName(month)}: ${fullMoney(total)}` },
-    h('span', { class: 'month-box-label' }, 'Monthly expenses'),
+      'aria-label': `${OWN_NAME}, ${monthName(month)}: ${fullMoney(total)}` },
+    h('span', { class: 'month-box-label' }, OWN_NAME),
     h('span', { class: 'badge spent' + (total ? '' : ' none') }, shortMoney(total)),
     h('span', { class: 'month-box-go', 'aria-hidden': 'true' }, '›'));
   }
@@ -557,10 +558,10 @@
   function monthExpensesScreen() {
     const { month } = state.screen;
     const list = ownOf(month);
-    return [header('Monthly expenses', () => go({ name: 'calendar' })), h('main', null,
+    return [header(OWN_NAME, () => go({ name: 'calendar' })), h('main', null,
       h('p', { class: 'muted' }, 'Paid with your own money (wifi, allowance...). They come off your profit. Only you see them.'),
       h('div', { class: 'totals' }, tile(monthName(month), fullMoney(sum(list)))),
-      button('Add a monthly expense', () => openExpense(null, { kind: 'own', month }), 'primary'),
+      button('Add a general expense', () => openExpense(null, { kind: 'own', month }), 'primary'),
       list.length ? list.map((e) => line(e.note || 'Expense', dayLabel(e.date), chartMoney(e.amount), 'out', () => openExpense(e)))
         : h('p', { class: 'muted' }, 'Nothing in this month yet.'))];
   }
@@ -683,7 +684,7 @@
       render();
     } },
     h('option', { value: '' }, 'No booking: Funds section'),
-    OWNER ? h('option', { value: NO_BOOKING }, 'No booking: Monthly expenses (own money)') : null,
+    OWNER ? h('option', { value: NO_BOOKING }, `No booking: ${OWN_NAME} (own money)`) : null,
     bookings.map((b) => h('option', { value: b.id }, bookingLabel(b))));
     const payer = (kind, label) => {
       const on = d.kind === kind && (kind === 'fund' || d.paidBy === label);
@@ -755,7 +756,7 @@
     category = (booking ? categoryOptions() : fundKinds()).find((o) => o.toLowerCase() === category.toLowerCase()) || category;   // 'household' = 'Household'
     category = fundsName(category);
     if (!booking && d.kind !== 'fund') category = own ? OWN : EXTRA;
-    else if ([EXTRA, OWN].some((c) => c.toLowerCase() === category.toLowerCase())) category = 'Other';
+    else if ([EXTRA, OWN, OWN_NAME].some((c) => c.toLowerCase() === category.toLowerCase())) category = 'Other';
     const now = new Date().toISOString();
     const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, paidBackBase: d.paidBackBase, paidBy: d.paidBy, paybacks, category, note: d.note, bookingId: booking || d.kind === 'loan' ? d.bookingId : '', kind: booking ? 'loan' : d.kind,
       createdAt: d.createdAt || now, updatedAt: now });
@@ -778,7 +779,7 @@
   async function confirmDeleteExpense() {
     const d = draft;
     const booking = findBooking(d.bookingId);
-    const ok = await ask('Delete this expense?', `${fullMoney(d.amount)} · ${booking ? d.category : d.note || (d.kind === 'own' ? OWN : EXTRA)} · ${booking ? dayLabel(booking.startDate) : dayLabel(dated(d).date, true)}`,
+    const ok = await ask('Delete this expense?', `${fullMoney(d.amount)} · ${booking ? d.category : d.note || (d.kind === 'own' ? OWN_NAME : EXTRA)} · ${booking ? dayLabel(booking.startDate) : dayLabel(dated(d).date, true)}`,
       [{ label: 'Yes, delete', value: true, cls: 'danger' }]);
     if (!ok) return;
     await deleteExpense(d.id);
@@ -875,13 +876,13 @@
       parts: (r) => [[Math.max(0, r.real), 'bar-real'], [r.booking, 'bar-exp-book'], [r.monthly, 'bar-exp-month'], [r.owed, 'bar-owed']],
       note: (r) => ({ text: chartMoney(r.real), cls: r.real < 0 ? 'loss' : '' }),
       label: (r) => `${monthName(r.month)}: raw profit ${fullMoney(r.received)}, booking expenses ${fullMoney(r.booking)}, `
-        + `monthly expenses ${fullMoney(r.monthly)}, not paid back yet ${fullMoney(r.owed)}, real profit ${fullMoney(r.real)}`,
+        + `general expenses ${fullMoney(r.monthly)}, not paid back yet ${fullMoney(r.owed)}, real profit ${fullMoney(r.real)}`,
       caption: 'Real profit per month',
     });
 
     // Expenses by category: one bar per month, a colour for each kind chosen (Peace to start with). The bar of Extra
     // expenses is split in two: what the fund paid or paid back already (the kind's colour) and what is still to be returned (red, decision 80).
-    const kinds = unique([EXTRA, OWN, ...categoryOptions()]).map((name) => ({ name, total: sum(all.filter((e) => categoryOf(e) === name)) }))
+    const kinds = unique([EXTRA, OWN_NAME, ...categoryOptions()]).map((name) => ({ name, total: sum(all.filter((e) => categoryOf(e) === name)) }))
       .filter((c) => c.total > 0).sort((a, b) => b.total - a.total).map((c) => c.name);
     let picked = (kindsPicked || [DEFAULT_KIND]).filter((k) => kinds.includes(k));
     if (!picked.length && kinds.length) picked = [kinds[0]];
@@ -916,10 +917,10 @@
       chartCard('Profit', 'Each bar is the raw profit (money received), split. The number on it is the real profit. What you paid first for the villa only counts until the fund pays you back.',
         profitChart,
         h('div', { class: 'legend' }, legend('bar-real', 'Real profit'), legend('bar-exp-book', 'Booking expenses'),
-          legend('bar-exp-month', 'Monthly expenses'), legend('bar-owed', 'Not paid back yet')),
+          legend('bar-exp-month', OWN_NAME), legend('bar-owed', 'Not paid back yet')),
         h('p', { class: 'part' }, span),
         h('div', { class: 'totals' }, tile('Raw profit', chartMoney(total('received'))), tile('Booking expenses', chartMoney(total('booking')))),
-        h('div', { class: 'totals' }, tile('Monthly expenses', chartMoney(total('monthly'))), tile('Not paid back yet', chartMoney(total('owed')))),
+        h('div', { class: 'totals' }, tile(OWN_NAME, chartMoney(total('monthly'))), tile('Not paid back yet', chartMoney(total('owed')))),
         h('p', { class: 'real-profit' + (real < 0 ? ' loss' : '') }, h('small', null, 'Real profit'), h('b', null, fullMoney(real)))),
       chartCard('Expenses by category', 'Choose the kinds to see together.',
         kinds.length ? [
