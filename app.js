@@ -749,7 +749,7 @@ function card(b) {
   h('span', { class: 'card-row' }, h('span', { class: 'card-guests' }, guestsLabel(b)), ext.cardBadges ? ext.cardBadges(b) : badge(b)));
 }
 
-// ---------------------------------------------------------------- costs to pay back to the owner (boxes and history, Funds tab)
+// ---------------------------------------------------------------- costs to pay back to who paid first (boxes and history, Funds tab)
 // Big costs that are paid first and paid back little by little from the villa's fund. The data lives in ext.js; these are the
 // pieces it draws with: { id, date, amount, paidBack, note }.
 
@@ -796,7 +796,7 @@ const extrasSettled = (list) => list.filter((x) => extraLeft(x) === 0);
 function extraHistoryLines(list, onTap) {
   const order = [...list].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
   return order.map((x) => {
-    const parts = [h('span', { class: 'hist-what' }, x.note || 'Extra cost', h('small', null, dayLabel(x.date, true))), h('b', null, chartMoney(x.amount))];
+    const parts = [h('span', { class: 'hist-what' }, x.note || 'Extra cost', h('small', null, dayLabel(x.date, true) + (x.by ? ' · ' + x.by : ''))), h('b', null, chartMoney(x.amount))];
     return onTap ? h('button', { type: 'button', class: 'hist-line', onclick: () => onTap(x) }, parts) : h('div', { class: 'hist-line' }, parts);
   });
 }
