@@ -266,7 +266,7 @@ function pdfBookingCells(b, today) {
     [isCancelled(b) ? { text: 'Cancelled', bold: true, color: PDF_COLORS.muted } : { text: b.price === null ? '' : shortMoney(b.price) }],
     advance,
     remaining,
-    [{ text: b.paidTo }],
+    [{ text: paidToText(b) }],
     [{ text: b.notes }],
   ];
   return parts.map((cell, i) => pdfCell(cell, PDF_COLUMNS[i].width));

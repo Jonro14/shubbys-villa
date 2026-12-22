@@ -13,12 +13,15 @@ const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // deleteNote, afterDelete) before this file. Both pages load p7k2m/ext.js; without it the app still works, only without expenses.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
-const DATA_VERSION = 3;                // bump + add a migration when the record changes
+const DATA_VERSION = 4;                // bump + add a migration when the record changes
 // Version 2 added `cancelled` (a cancelled booking keeps only its advance). Version 3 (decision 85) added `fundIn` and `fundOut`,
 // not used since decision 86 (the fund is fed by expenses of the kind "Funds", ext.js) but kept in the record. Safe to run twice.
 const MIGRATIONS = {
   1: (booking) => ({ ...booking, cancelled: booking.cancelled === true }),
   2: (booking) => ({ ...booking, fundIn: cleanNumber(booking.fundIn), fundOut: cleanNumber(booking.fundOut) }),
+  // 4 (decision 96): `advance` stays ALL the money received; `restPaid` = the part of it that came later, `restTo` = who got that part;
+  // `closed` = all its expenses are written, so the money is split (ext.js)
+  3: (booking) => ({ ...booking, restPaid: booking.restPaid || 0, restTo: booking.restTo || '', closed: booking.closed === true }),
 };
 const LS_BOOKINGS = DB_NAME + '.bookings';
 const LS_META = DB_NAME + '.meta';
@@ -183,6 +186,14 @@ const priceOf = (b) => (isCancelled(b) ? (b.advance || 0) : (b.price > 0 ? b.pri
 /** Money received from a booking: the advance, at most what it is worth. */
 const paidOf = (b) => Math.min(b.advance || 0, priceOf(b));
 
+/** The payments of a booking: the first one and the rest, each with who got it. */
+const paymentsOf = (b) => {
+  const rest = b.restPaid || 0;
+  return [{ key: 'paidTo', amount: paidOf(b) - rest, to: b.paidTo }, { key: 'restTo', amount: rest, to: b.restTo }].filter((p) => p.amount > 0);
+};
+/** Who got the money, in a few words: 'Peace', or 'Peace / Shubby'. */
+const paidToText = (b) => unique([b.paidTo, b.restPaid ? b.restTo : '']).join(' / ');
+
 /** Money still to collect. A booking without price never owes anything, a cancelled one nothing. */
 const dueOf = (b) => (b.price > 0 && !isCancelled(b) ? Math.max(0, b.price - (b.advance || 0)) : 0);
 
@@ -253,6 +264,9 @@ function normalizeBooking(raw) {
     fundIn: cleanNumber(raw.fundIn),
     fundOut: cleanNumber(raw.fundOut),
     paidTo: cleanText(raw.paidTo),
+    restPaid: Math.min(cleanNumber(raw.restPaid) || 0, cleanNumber(raw.advance) || 0),
+    restTo: cleanText(raw.restTo),
+    closed: raw.closed === true,
     adults: cleanNumber(raw.adults),
     kids: cleanNumber(raw.kids),
     guestsText: cleanText(raw.guestsText),
@@ -463,6 +477,7 @@ async function saveBooking(booking) {
   await db.save([b]);
   state.bookings = [...state.bookings.filter((x) => x.id !== b.id), b];
   await forgetDeleted([b.id]);
+  await ext.bookingSaved?.();
   syncSoon();
 }
 
@@ -477,7 +492,7 @@ async function deleteBooking(id) {
 const serviceOptions = () => unique([...SERVICES, ...state.meta.customServices,
   ...state.bookings.map((b) => b.service)]).filter((s) => s !== 'Other');
 const nameOptions = () => unique([...PAID_TO, ...state.meta.customNames,
-  ...state.bookings.map((b) => b.paidTo)]);
+  ...state.bookings.flatMap((b) => [b.paidTo, b.restTo])]);
 
 const byDate = (a, b) => a.startDate.localeCompare(b.startDate) ||
   endOf(a).localeCompare(endOf(b)) || a.clientName.localeCompare(b.clientName);
@@ -508,7 +523,7 @@ function csvText() {
     // a cancelled booking is worth only its advance (price column), so the columns still add up
     isCancelled(b) ? b.advance || 0 : b.price, b.advance,
     isCancelled(b) ? 0 : (b.price === null ? null : b.price - (b.advance || 0)),
-    b.paidTo, b.adults, b.kids, b.guestsText, b.notes, isCancelled(b) ? 'Yes' : '',
+    paidToText(b), b.adults, b.kids, b.guestsText, b.notes, isCancelled(b) ? 'Yes' : '',
   ]);
   const lines = [head, ...rows].map((row) => row.map(csvCell).join(','));
   return '﻿' + lines.join('\r\n') + '\r\n';        // BOM: Excel then reads UTF-8
@@ -1523,13 +1538,15 @@ function row(label, value) {
 }
 
 async function markPaid(b) {
-  const ok = await ask('Mark fully paid?', `${b.clientName}: the whole price, ${fullMoney(b.price)}, is paid.`,
-    [{ label: 'Yes, fully paid', value: true, cls: 'primary' }]);
-  if (!ok) return;
+  const who = await ask('Mark fully paid?', `${b.clientName}: the whole price, ${fullMoney(b.price)}, is paid. Who got the last ${fullMoney(dueOf(b))}?`,
+    PAID_TO.map((name) => ({ label: name + ' got it', value: name, cls: 'primary' })));
+  if (!who) return;
   const latest = findBooking(b.id);                    // it may have changed on another device meanwhile
   if (!latest) return;
   try {
-    await saveBooking({ ...latest, advance: latest.price, updatedAt: new Date().toISOString() });
+    const before = latest.advance || 0;                // nothing paid before: this is the first and only payment
+    const paid = before ? { restPaid: (latest.restPaid || 0) + dueOf(latest), restTo: who } : { paidTo: who };
+    await saveBooking({ ...latest, ...paid, advance: latest.price, updatedAt: new Date().toISOString() });
     render();
     toast('Marked as paid');
   } catch (e) {
@@ -1598,7 +1615,7 @@ function detailScreen() {
   const back = state.screen.from || 'calendar';
   if (!b) return [header('Booking', () => go({ name: back }))];
   const priced = b.price !== null;
-  const advance = b.advance === null ? (priced ? fullMoney(0) : '') : fullMoney(b.advance);   // nothing written = nothing paid
+  const advance = b.advance === null ? (priced ? fullMoney(0) : '') : fullMoney(b.advance - b.restPaid);   // nothing written = nothing paid
   return [header('Booking', () => go({ name: back })), h('main', { class: 'detail' },
     h('h2', { class: 'name' }, b.clientName || '(no name)'),
     h('div', { class: 'tags' }, isCancelled(b) ? h('span', { class: 'tag cancelled-tag' }, 'Cancelled') : null, serviceTag(b.service), badge(b)),
@@ -1611,8 +1628,10 @@ function detailScreen() {
     h('dl', null,
       row(isCancelled(b) ? 'Price (not counted)' : 'Price', priced ? fullMoney(b.price) : ''),
       row(isCancelled(b) ? 'Advance kept' : 'Advance', advance),
-      isCancelled(b) ? null : row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
       row('Paid to', b.paidTo),
+      b.restPaid ? row('Rest paid', fullMoney(b.restPaid)) : null,
+      b.restPaid ? row('Rest paid to', b.restTo) : null,
+      isCancelled(b) ? null : row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
       row('Notes', b.notes)),
@@ -1638,9 +1657,12 @@ function openForm(booking, day) {
     clientName: str(b.clientName),
     phone: str(b.phone),
     price: str(b.price),
-    advance: str(b.advance),
+    advance: str(b.restPaid ? b.advance - b.restPaid || '' : b.advance),
     paidTo: str(b.paidTo),
     newName: '',
+    restPaid: b.restPaid ? String(b.restPaid) : '',
+    restTo: str(b.restTo),
+    newRestName: '',
     adults: b.adults || 0,
     kids: b.kids || 0,
     guestsText: str(b.guestsText),
@@ -1760,13 +1782,16 @@ function readDraft() {
   const service = cleanText(v.service === NEW_OPTION ? v.newService : v.service);
   const paidTo = cleanText(v.paidTo === NEW_OPTION ? v.newName : v.paidTo);
   const price = parseMoney(v.price);
-  const advance = parseMoney(v.advance);
+  const first = parseMoney(v.advance);
+  const rest = parseMoney(v.restPaid);
+  const restTo = cleanText(v.restTo === NEW_OPTION ? v.newRestName : v.restTo);
   if (!isDate(v.startDate)) errors.push(['startDate', 'Choose the start date.']);
   else if (v.endDate && v.endDate < v.startDate) errors.push(['endDate', 'The end date is before the start date.']);
   if (!service) errors.push([v.service === NEW_OPTION ? 'newService' : 'service', 'Choose the service.']);
   if (!cleanText(v.clientName)) errors.push(['clientName', "Write the client's name."]);
   if (Number.isNaN(price)) errors.push(['price', 'Write the price in numbers.']);
-  if (Number.isNaN(advance)) errors.push(['advance', 'Write the advance in numbers.']);
+  if (Number.isNaN(first)) errors.push(['advance', 'Write the advance in numbers.']);
+  if (Number.isNaN(rest)) errors.push(['restPaid', 'Write the rest in numbers.']);
   if (ext.formErrors) errors.push(...ext.formErrors(v));
   if (errors.length) return { errors };
   const old = findBooking(state.draft.id);
@@ -1782,8 +1807,10 @@ function readDraft() {
       clientName: v.clientName,
       phone: v.phone,
       price,
-      advance,
+      advance: first === null && rest === null ? null : (first || 0) + (rest || 0),
       paidTo: matchOption(nameOptions(), paidTo),
+      restPaid: rest || 0,
+      restTo: rest ? matchOption(nameOptions(), restTo) : '',
       adults: noSteps ? null : v.adults,
       kids: noSteps ? null : v.kids,
       guestsText: v.guestsText,
@@ -1801,9 +1828,8 @@ async function rememberOptions(b) {
   if (b.service !== 'Other' && !SERVICES.includes(b.service)) {
     await setMeta('customServices', unique([...state.meta.customServices, b.service]));
   }
-  if (b.paidTo && !PAID_TO.includes(b.paidTo)) {
-    await setMeta('customNames', unique([...state.meta.customNames, b.paidTo]));
-  }
+  const names = [b.paidTo, b.restTo].filter((name) => name && !PAID_TO.includes(name));
+  if (names.length) await setMeta('customNames', unique([...state.meta.customNames, ...names]));
 }
 
 /** An error message goes away as soon as she changes that field (dates are checked together). */
@@ -1855,9 +1881,9 @@ function formScreen() {
   const checkDates = () => fill(warning, stayHint(), overlapWarning());
   const checkMoney = () => {
     const price = parseMoney(v.price);
-    const advance = parseMoney(v.advance) || 0;
+    const advance = (parseMoney(v.advance) || 0) + (parseMoney(v.restPaid) || 0);
     if (!(price >= 0) || price === null || Number.isNaN(advance)) return fill(remaining);
-    if (advance > price) return fill(remaining, 'The advance is more than the price.');
+    if (advance > price) return fill(remaining, 'The money paid is more than the price.');
     return fill(remaining, 'Remaining: ', h('b', null, fullMoney(price - advance)));
   };
   const end = textInput('endDate', { type: 'date', min: v.startDate || null }, () => { clear.hidden = !v.endDate; checkDates(); });
@@ -1876,8 +1902,11 @@ function formScreen() {
     field('Phone', textInput('phone', { type: 'tel', inputmode: 'tel' })),
     moneyField('price', 'Price', checkMoney),
     moneyField('advance', 'Advance paid', checkMoney),
-    remaining,
     choice('paidTo', 'newName', 'Paid to', nameOptions(), '—', 'New name (write it)'),
+    // the rest comes later, so a new booking does not ask for it
+    state.draft.id ? [moneyField('restPaid', 'Rest paid', checkMoney),
+      choice('restTo', 'newRestName', 'Who got the rest?', nameOptions(), '—', 'New name (write it)')] : null,
+    remaining,
     ext.formField?.(),
     h('div', { class: 'field' }, h('span', { class: 'label' }, 'Guests'),
       stepper('adults', 'Adults'),
