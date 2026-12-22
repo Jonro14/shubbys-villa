@@ -142,6 +142,10 @@ body.with-tabs main { padding-bottom: calc(var(--tabs) + 100px); }
 /* Funds: a wallet */
 .tab-funds .tab-icon::before { left: 0; right: 0; top: 2px; height: 2px; }
 .tab-funds .tab-icon::after { right: -2px; top: 6px; width: 9px; height: 8px; box-sizing: border-box; border: 2px solid currentColor; border-radius: 3px 0 0 3px; background: none; }
+/* S&P: two people */
+.tab-balance .tab-icon { border: 0; }
+.tab-balance .tab-icon::before { left: 2px; top: 1px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 11px 0 0 currentColor; }
+.tab-balance .tab-icon::after { left: 0; top: 10px; width: 11px; height: 9px; border-radius: 6px 6px 1px 1px; box-shadow: 11.5px 0 0 currentColor; clip-path: inset(0 -12px 0 0); }
 .tab-charts .tab-icon {
   background:
     linear-gradient(currentColor, currentColor) 2px 100% / 3px 5px no-repeat,

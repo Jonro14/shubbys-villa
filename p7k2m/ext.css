@@ -55,3 +55,9 @@
 .legend i.key-box.bar-fund-out { background: var(--c-due); }
 .legend i.key-box.bar-fund-back { background: var(--c-exp-book); }
 .day-spent { color: var(--due); font-size: 12px; font-weight: 700; white-space: nowrap; }
+/* The steps to share the money of a booking. */
+.step { display: grid; grid-template-columns: 28px 1fr; align-items: center; gap: 4px 10px; margin-top: 12px; font-weight: 700; }
+.step.done { color: var(--paid); }
+.step-mark { display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid var(--muted); border-radius: 50%; font-size: 16px; }
+.step.done .step-mark { border-color: var(--paid); background: var(--paid-bg); }
+.step .btn { grid-column: 1 / -1; margin: 4px 0 0; }

@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, hasExpenses, calTop, overall, cardTop, cardBadges,
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, expensesIn, calTop, overall, cardTop, cardBadges,
 // deleteNote, afterDelete) before this file. Both pages load p7k2m/ext.js; without it the app still works, only without expenses.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
@@ -191,8 +191,10 @@ const paymentsOf = (b) => {
   const rest = b.restPaid || 0;
   return [{ key: 'paidTo', amount: paidOf(b) - rest, to: b.paidTo }, { key: 'restTo', amount: rest, to: b.restTo }].filter((p) => p.amount > 0);
 };
-/** Who got the money, in a few words: 'Peace', or 'Peace / Shubby'. */
-const paidToText = (b) => unique([b.paidTo, b.restPaid ? b.restTo : '']).join(' / ');
+/** Stored as 'Shubby' since the first version, shown as 'Shubila' everywhere. */
+const showName = (name) => (name === 'Shubby' ? 'Shubila' : name);
+/** Who got the money, in a few words: 'Peace', or 'Peace / Shubila'. */
+const paidToText = (b) => unique([b.paidTo, b.restPaid ? b.restTo : ''].map(showName)).join(' / ');
 
 /** Money still to collect. A booking without price never owes anything, a cancelled one nothing. */
 const dueOf = (b) => (b.price > 0 && !isCancelled(b) ? Math.max(0, b.price - (b.advance || 0)) : 0);
@@ -680,7 +682,7 @@ function go(screen) {
 const SCREENS = { list: listScreen, calendar: calendarScreen, charts: chartsScreen, detail: detailScreen, form: formScreen, backup: backupScreen,
   signin: signinScreen, ...ext.screens };
 // The List has no tab any more (decision 85): its screen stays reachable only by code (tests), so it counts as a main screen.
-const TABS = [['calendar', 'Calendar'], ['funds', 'Funds'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
+const TABS = [['calendar', 'Calendar'], ['funds', 'Funds'], ['balance', 'S&P'], ['charts', 'Charts'], ...(ext.tabs || []), ['backup', 'Backup']];
 
 function render() {
   // A device that never signed in shows only the sign-in. (Not when the database failed to open: show that problem.)
@@ -689,7 +691,7 @@ function render() {
   const name = state.screen.name;
   const main = TABS.some(([tab]) => tab === name) || name === 'list';
   fill(root, SCREENS[name]());
-  if (main) append(root, [state.screen.name === 'funds' ? null : addButton(), tabBar()]);
+  if (main) append(root, [['funds', 'balance'].includes(name) ? null : addButton(), tabBar()]);
   document.body.classList.toggle('with-tabs', main);
 }
 
@@ -978,8 +980,8 @@ function stayRows() {
   });
 }
 
-/** Nothing left to do for a booking (decision 93): all its money is in and its expenses are written. Solid in the calendar, else dashed. */
-const isDone = (b) => dueOf(b) === 0 && (!ext.hasExpenses || ext.hasExpenses(b.id));
+/** Nothing left to do for a booking (decisions 93, 97): it is fully paid and all its expenses are in. Solid in the calendar, else dashed. */
+const isDone = (b) => dueOf(b) === 0 && (!ext.expensesIn || ext.expensesIn(b));
 
 /** The pieces of stay lines of one day: from the middle of the arrival day to the middle of the leaving day. */
 function stayLines(day, stays) {
@@ -1539,7 +1541,7 @@ function row(label, value) {
 
 async function markPaid(b) {
   const who = await ask('Mark fully paid?', `${b.clientName}: the whole price, ${fullMoney(b.price)}, is paid. Who got the last ${fullMoney(dueOf(b))}?`,
-    PAID_TO.map((name) => ({ label: name + ' got it', value: name, cls: 'primary' })));
+    PAID_TO.map((name) => ({ label: showName(name) + ' got it', value: name, cls: 'primary' })));
   if (!who) return;
   const latest = findBooking(b.id);                    // it may have changed on another device meanwhile
   if (!latest) return;
@@ -1628,15 +1630,15 @@ function detailScreen() {
     h('dl', null,
       row(isCancelled(b) ? 'Price (not counted)' : 'Price', priced ? fullMoney(b.price) : ''),
       row(isCancelled(b) ? 'Advance kept' : 'Advance', advance),
-      row('Paid to', b.paidTo),
+      row('Paid to', showName(b.paidTo)),
       b.restPaid ? row('Rest paid', fullMoney(b.restPaid)) : null,
-      b.restPaid ? row('Rest paid to', b.restTo) : null,
+      b.restPaid ? row('Rest paid to', showName(b.restTo)) : null,
       isCancelled(b) ? null : row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
       row('Notes', b.notes)),
     ext.detail?.(b),
-    dueOf(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
+    dueOf(b) && !ext.hasSteps?.(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
     button('Edit', () => openForm(b), 'secondary'),
     isCancelled(b) ? button('Restore booking', () => restoreBooking(b), 'secondary')
       : button('Mark as cancelled', () => cancelBooking(b), 'secondary'),
@@ -1713,7 +1715,7 @@ function choice(key, newKey, label, options, empty, newLabel) {
     },
   },
   h('option', { value: '' }, empty),
-  unique([...options, values[key] === NEW_OPTION ? '' : values[key]]).map((o) => h('option', { value: o }, o)),
+  unique([...options, values[key] === NEW_OPTION ? '' : values[key]]).map((o) => h('option', { value: o }, showName(o))),
   h('option', { value: NEW_OPTION }, newLabel));
   return field(label, select, input);
 }
@@ -1822,7 +1824,7 @@ function readDraft() {
 }
 
 /** "peace" typed as new name -> the existing "Peace". */
-const matchOption = (options, text) => options.find((o) => o.toLowerCase() === text.toLowerCase()) || text;
+const matchOption = (options, text) => options.find((o) => [o, showName(o)].some((t) => t.toLowerCase() === text.toLowerCase())) || text;
 
 async function rememberOptions(b) {
   if (b.service !== 'Other' && !SERVICES.includes(b.service)) {
