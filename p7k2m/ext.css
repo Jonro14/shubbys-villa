@@ -1,5 +1,4 @@
 .card.expense { border-left: 6px solid var(--c-due); }
-.exp-mark { position: absolute; top: 3px; right: 3px; width: 0; height: 0; border-top: 11px solid var(--c-due); border-left: 11px solid transparent; }
 /* Kinds of expense in Charts: 8 colours (bar-cat0..7), they repeat after that. */
 :root { --c-cat0: #7b4fa3; --c-cat1: #d9a21b; --c-cat2: #2a9d9d; --c-cat3: #c2185b; --c-cat4: #4c8c2b; --c-cat5: #3d6fb6; --c-cat6: #8d5a3b; --c-cat7: #6b7280; }
 @media (prefers-color-scheme: dark) { :root { --c-cat0: #b794e0; --c-cat1: #f0c04a; --c-cat2: #5fd0cf; --c-cat3: #f06fa4; --c-cat4: #8fd16a; --c-cat5: #7fb0f0; --c-cat6: #d39b78; --c-cat7: #a3aab5; } }

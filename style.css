@@ -19,6 +19,7 @@
   --both: #7a4a9c;               /* occupancy: a day with a sleep-over night AND a day booking */
   --airbnb: #e0447c;
   --c-paid: #2e8b57;
+  --cancel-soft: #c9beb5;         /* cancelled in the calendar: faint grey */
   --cancel: #8c7f76;             /* cancelled bookings: grey, dashed */
   --c-due: #d6453b;
   --tabs: 62px;
@@ -46,6 +47,7 @@
     --both: #c09ae0;
     --airbnb: #ff74a6;
     --c-paid: #5cc37a;
+    --cancel-soft: #75675d;
     --cancel: #a89a90;
     --c-due: #ff8a80;
   }
@@ -333,30 +335,40 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .day.booked { background: var(--soft); font-weight: 700; }
 .day.today span:first-child { text-decoration: underline; text-underline-offset: 3px; color: var(--accent); }
 .day.selected { border-color: var(--accent); }
-.dots { display: flex; gap: 3px; height: 7px; }
-.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.dots i.cancelled { background: transparent; box-shadow: inset 0 0 0 1.5px var(--cancel); }
+/* Day booking: a circle around the number. Dashed (open) = money or expenses still missing. */
+.day-one { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin-top: -2px; border-radius: 50%;
+  background: var(--accent); color: var(--accent-text); }
+.day-one.cancelled { background: var(--cancel-soft); color: var(--text); }
+.day-one.open { border: 2px dashed var(--accent); background: transparent; color: inherit; }
+.day-one.open.cancelled { border-color: var(--cancel-soft); }
+.day.today span.day-one:not(.open) { color: var(--accent-text); }
+.day.today span.day-one.cancelled:not(.open) { color: var(--text); }
 
 /* Sleep-over lines: they reach half of the gap (and the border) on each side, so neighbouring days connect. */
-.stay { position: absolute; height: 5px; background: var(--stay); }
-.stay.airbnb, .legend i.airbnb { background: var(--airbnb); }
-.stay.cancelled, .legend i.key-stay.cancelled { background: repeating-linear-gradient(90deg, var(--cancel) 0 4px, transparent 4px 7px); }
-.stay.row0 { bottom: 14px; }
-.stay.row1 { bottom: 8px; }
-.stay.row2 { bottom: 2px; }
+.stay { --line-colour: var(--stay); position: absolute; height: 6px; background: var(--line-colour); }
+.stay.airbnb { --line-colour: var(--airbnb); }
+.legend i.airbnb { background: var(--airbnb); }
+.stay.cancelled { --line-colour: var(--cancel-soft); }
+/* Something missing: 4 dashes in a whole day, 2 in a half, each centred in its part, so they go on evenly in the next day. */
+.stay.open { background: linear-gradient(90deg, transparent 20%, var(--line-colour) 20% 80%, transparent 80%) 0 0 / 25% 100%; }
+.stay.open.from, .stay.open.to { background-size: 50% 100%; }
+.legend i.key-stay.cancelled { background: var(--cancel-soft); }
+.stay.row0 { bottom: 17px; }
+.stay.row1 { bottom: 9px; }
+.stay.row2 { bottom: 1px; }
 .stay.through { left: -4.5px; right: -4.5px; }
 .stay.from { left: calc(50% + 2px); right: -4.5px; }
 .stay.to { left: -4.5px; right: calc(50% + 2px); }
 .stay.from::before, .stay.to::before {
-  content: ""; position: absolute; top: -2px; width: 9px; height: 9px; border-radius: 50%; background: inherit;
+  content: ""; position: absolute; top: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--line-colour);
 }
-.stay.cancelled::before { background: var(--cancel); }
 .stay.from::before { left: -1px; }
 .stay.to::before { right: -1px; }
 
 .legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 10px; color: var(--muted); font-size: 14px; }
+.legend-note { margin: 4px 0 0; text-align: center; color: var(--muted); font-size: 14px; }
 .legend span { display: flex; align-items: center; gap: 6px; }
-.legend i.key-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.legend i.key-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
 .legend i.key-stay { width: 22px; height: 5px; border-radius: 3px; }
 .legend i.key-stay:not(.airbnb):not(.cancelled) { background: var(--stay); }
 .day-note { margin-top: 12px; color: var(--muted); font-weight: 700; }

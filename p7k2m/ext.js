@@ -1033,9 +1033,8 @@
     },
     calTop: OWNER ? calTop : undefined,
     backupReminder: OWNER,                        // the workers make a backup when they want; nothing asks them to (decision 86)
-    // One red triangle: on the first day of a booking that has expenses (the check-in day of a sleep-over).
-    dayMark: (day) => (state.bookings.some((b) => b.startDate === day && expensesOf(b.id).length)
-      ? h('i', { class: 'exp-mark', 'aria-hidden': 'true' }) : null),
+    // the calendar draws a booking solid only when its expenses are written (decision 93)
+    hasExpenses: (id) => store.expenses.some((e) => e.bookingId === id),
     cardTop,
     cardBadges,
     init,

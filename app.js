@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, dayMark, calTop, overall, cardTop, cardBadges,
+// banners, title, init, dbName, formValues, formField, formErrors, afterSave, hasExpenses, calTop, overall, cardTop, cardBadges,
 // deleteNote, afterDelete) before this file. Both pages load p7k2m/ext.js; without it the app still works, only without expenses.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
@@ -963,19 +963,26 @@ function stayRows() {
   });
 }
 
+/** Nothing left to do for a booking (decision 93): all its money is in and its expenses are written. Solid in the calendar, else dashed. */
+const isDone = (b) => dueOf(b) === 0 && (!ext.hasExpenses || ext.hasExpenses(b.id));
+
 /** The pieces of stay lines of one day: from the middle of the arrival day to the middle of the leaving day. */
 function stayLines(day, stays) {
   return stays.filter(({ b }) => b.startDate <= day && day <= leaveDay(b)).map(({ b, row }) => {
     let part = 'through';
     if (day === b.startDate) part = 'from';
     else if (day === leaveDay(b)) part = 'to';
-    return h('i', { class: `stay ${part} row${row}${b.service === 'Airbnb' ? ' airbnb' : ''}${isCancelled(b) ? ' cancelled' : ''}`, 'data-id': b.id });
+    return h('i', { class: `stay ${part} row${row}${b.service === 'Airbnb' ? ' airbnb' : ''}${isCancelled(b) ? ' cancelled' : ''}${isDone(b) ? '' : ' open'}`, 'data-id': b.id });
   });
 }
 
 function calendarCell(day, stays) {
   const list = bookingsOn(day);
   const leaving = leavingOn(day).length;
+  // one circle for the day bookings of the day: dashed until all are done; grey when there are only cancelled ones
+  const active = list.filter((b) => !isStay(b));
+  const ones = active.length ? active : cancelledOn(day).filter((b) => !isStay(b));
+  const circle = ones.length ? 'day-one' + (active.length ? '' : ' cancelled') + (ones.every(isDone) ? '' : ' open') : null;
   const cls = ['day', list.length ? 'booked' : '', day === state.today ? 'today' : '',
     day === state.calDay ? 'selected' : ''].filter(Boolean).join(' ');
   return h('button', {
@@ -983,21 +990,19 @@ function calendarCell(day, stays) {
     class: cls,
     'data-day': day,
     'aria-label': `${dayLabel(day, true)}, ${list.length ? count(list.length, 'booking') : 'free'}`
-      + (leaving ? `, ${leaving} leaving` : ''),
+      + (leaving ? `, ${leaving} leaving` : '') + (list.every(isDone) ? '' : ', money or expenses missing'),
     onclick: () => { state.calDay = day; render(); },
   },
-  h('span', null, String(Number(day.slice(8)))),
-  h('span', { class: 'dots' }, [...list.filter((b) => !isStay(b)).map(() => h('i')),
-    ...cancelledOn(day).filter((b) => !isStay(b)).map(() => h('i', { class: 'cancelled' }))].slice(0, 3)),
-  stayLines(day, stays),
-  ext.dayMark?.(day));
+  h('span', { class: circle }, String(Number(day.slice(8)))),
+  stayLines(day, stays));
 }
 
 function legend() {
   const item = (cls, label) => h('span', null, h('i', { class: cls, 'aria-hidden': 'true' }), label);
-  return h('div', { class: 'legend' },
+  return [h('div', { class: 'legend' },
     item('key-dot', 'Day booking'), item('key-stay', 'Sleep-over'), item('key-stay airbnb', 'Airbnb'),
-    state.bookings.some(isCancelled) ? item('key-stay cancelled', 'Cancelled') : null);
+    state.bookings.some(isCancelled) ? item('key-stay cancelled', 'Cancelled') : null),
+  h('p', { class: 'legend-note' }, 'Solid: paid and expenses written. Dashed: something is missing.')];
 }
 
 /** Under the calendar: who leaves on the chosen day, then what is booked on it. */
