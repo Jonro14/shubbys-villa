@@ -13,7 +13,7 @@ const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // deleteNote, afterDelete) before this file. Both pages load p7k2m/ext.js; without it the app still works, only without expenses.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
-const DATA_VERSION = 4;                // bump + add a migration when the record changes
+const DATA_VERSION = 5;                // bump + add a migration when the record changes
 // Version 2 added `cancelled` (a cancelled booking keeps only its advance). Version 3 (decision 85) added `fundIn` and `fundOut`,
 // not used since decision 86 (the fund is fed by expenses of the kind "Funds", ext.js) but kept in the record. Safe to run twice.
 const MIGRATIONS = {
@@ -22,6 +22,8 @@ const MIGRATIONS = {
   // 4 (decision 96): `advance` stays ALL the money received; `restPaid` = the part of it that came later, `restTo` = who got that part;
   // `closed` = all its expenses are written, so the money is split (ext.js)
   3: (booking) => ({ ...booking, restPaid: booking.restPaid || 0, restTo: booking.restTo || '', closed: booking.closed === true }),
+  // 5 (decision 98): `overnight` = one night of a service that is normally a day booking; the form asks the check-out day
+  4: (booking) => ({ ...booking, overnight: booking.overnight === true }),
 };
 const LS_BOOKINGS = DB_NAME + '.bookings';
 const LS_META = DB_NAME + '.meta';
@@ -146,26 +148,32 @@ function dayLabel(s, withYear) {
   return withYear || year !== todayStr().slice(0, 4) ? `${text} ${year}` : text;
 }
 
-// The end date is the LAST booked day (inclusive).
+// The stored end date is the LAST NIGHT; on the screen it is always the check-out day, the day after it (decision 98).
 const endOf = (b) => b.endDate || b.startDate;
-const isPast = (b) => endOf(b) < todayStr();
+/** Over: a day booking after its day, a sleep-over after its check-out day. */
+const isPast = (b) => (isStay(b) ? leaveDay(b) : endOf(b)) < todayStr();
 const dayCount = (b) => Math.round((toUTC(endOf(b)) - toUTC(b.startDate)) / 86400000) + 1;
 const overlaps = (a, b) => a.startDate <= endOf(b) && b.startDate <= endOf(a);
 
 // A sleep-over (Malazi, Airbnb, or more than one day): its dates are NIGHTS, guests leave the day after the last one.
-const isStay = (b) => Boolean(b.endDate) || SLEEP_SERVICES.includes(b.service);
+const isStay = (b) => Boolean(b.endDate) || b.overnight === true || SLEEP_SERVICES.includes(b.service);
 const leaveDay = (b) => addDays(endOf(b), 1);
 const stayLabel = (b) => `${count(dayCount(b), 'night')} · leaves ${dayLabel(leaveDay(b))}`;
+/** What is stored for a check-out day (nothing, or not after the start = no sleep-over by itself). */
+const nightsUntil = (startDate, leave) => (isDate(leave) && leave > startDate
+  ? { endDate: addDays(leave, -1) > startDate ? addDays(leave, -1) : null, overnight: true } : { endDate: null, overnight: false });
 
+/** 'Sat 5 Dec', or for a sleep-over arrival and check-out: '10 – 12 Dec'. */
 function rangeLabel(b, withYear) {
-  if (!b.endDate) return dayLabel(b.startDate, withYear);
-  const [from, to] = [toUTC(b.startDate), toUTC(b.endDate)];
-  if (!withYear && b.startDate.slice(0, 7) === b.endDate.slice(0, 7)) {
+  if (!isStay(b)) return dayLabel(b.startDate, withYear);
+  const last = leaveDay(b);
+  const [from, to] = [toUTC(b.startDate), toUTC(last)];
+  if (!withYear && b.startDate.slice(0, 7) === last.slice(0, 7)) {
     return `${from.getUTCDate()} – ${to.getUTCDate()} ${MONTHS[to.getUTCMonth()].slice(0, 3)}`;
   }
   const short = (d) => `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)}`;
   if (!withYear) return `${short(from)} – ${short(to)}`;
-  return `${dayLabel(b.startDate, true)} – ${dayLabel(b.endDate, true)}`;
+  return `${dayLabel(b.startDate, true)} – ${dayLabel(last, true)}`;
 }
 
 // ---------------------------------------------------------------- money
@@ -269,6 +277,7 @@ function normalizeBooking(raw) {
     restPaid: Math.min(cleanNumber(raw.restPaid) || 0, cleanNumber(raw.advance) || 0),
     restTo: cleanText(raw.restTo),
     closed: raw.closed === true,
+    overnight: raw.overnight === true,
     adults: cleanNumber(raw.adults),
     kids: cleanNumber(raw.kids),
     guestsText: cleanText(raw.guestsText),
@@ -517,14 +526,14 @@ function csvCell(value) {
 }
 
 function csvText() {
-  const head = ['Start date', 'End date', 'Service', 'Client', 'Phone', 'Price', 'Advance',
+  const head = ['Start date', 'Check-out', 'Service', 'Client', 'Phone', 'Price', 'Advance',
     'Remaining', 'Paid to', 'Adults', 'Kids', 'Guests', 'Notes', 'Cancelled'];
   const rows = [...state.bookings].sort(byDate).map((b) => [
-    b.startDate, b.endDate, b.service, b.clientName,
+    b.startDate, isStay(b) ? leaveDay(b) : null, b.service, b.clientName,
     b.phone.replace(/^(0\d{3})(\d{3})(\d{3})$/, '$1 $2 $3'),   // spaces keep the leading 0 in Excel
     // a cancelled booking is worth only its advance (price column), so the columns still add up
     isCancelled(b) ? b.advance || 0 : b.price, b.advance,
-    isCancelled(b) ? 0 : (b.price === null ? null : b.price - (b.advance || 0)),
+    isCancelled(b) ? 0 : (b.price === null ? null : dueOf(b)),
     paidToText(b), b.adults, b.kids, b.guestsText, b.notes, isCancelled(b) ? 'Yes' : '',
   ]);
   const lines = [head, ...rows].map((row) => row.map(csvCell).join(','));
@@ -825,7 +834,7 @@ function extraOpenList(list, onTap) {
     open.length ? extraBoxes(open, onTap) : h('p', { class: 'muted' }, 'Nothing to pay back.')];
 }
 
-/** The button to the history: the LAST thing on the page, only when something is in the history. */
+/** The button to the history: only when something is in the history. */
 function extraHistoryButton(list, openHistory) {
   const settled = extrasSettled(list);
   return settled.length ? button(`History (${settled.length} paid back)`, openHistory, 'secondary') : null;
@@ -965,7 +974,8 @@ function listScreen() {
 
 /** What is booked on a day. Cancelled bookings keep their place in the calendar but do not occupy the day. */
 const bookingsOn = (day) => state.bookings.filter((b) => !isCancelled(b) && b.startDate <= day && day <= endOf(b)).sort(byDate);
-const cancelledOn = (day) => state.bookings.filter((b) => isCancelled(b) && b.startDate <= day && day <= endOf(b)).sort(byDate);
+/** Cancelled ones too on the day they would have left, where their grey line ends. */
+const cancelledOn = (day) => state.bookings.filter((b) => isCancelled(b) && b.startDate <= day && day <= (isStay(b) ? leaveDay(b) : endOf(b))).sort(byDate);
 
 const leavingOn = (day) => state.bookings.filter((b) => !isCancelled(b) && isStay(b) && leaveDay(b) === day).sort(byDate);
 
@@ -1506,7 +1516,7 @@ function chartsScreen() {
       h('p', { class: 'part' }, span),
       h('div', { class: 'totals' }, tile('Nights', `${nights} of ${total}`),
         tile('Day bookings', count(dayBookings, 'day')),
-        tile('Bookings', String(chosen ? chosen.bookings : stats.rows.reduce((sum2, r) => sum2 + r.bookings, 0))))),
+        tile('Bookings', String(keptIds.size)))),
 
     chartCard('Cancellations', 'Days that were booked and then cancelled. The advance is not refunded: it is the only money kept.',
       cancelledIds.size ? [
@@ -1574,7 +1584,9 @@ async function cancelBooking(b) {
 }
 
 async function restoreBooking(b) {
-  const ok = await ask('Restore this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It counts again with its whole price.`,
+  const clash = state.bookings.filter((x) => x.id !== b.id && !isCancelled(x) && overlaps(x, b)).sort(byDate);      // the dates were free meanwhile
+  const ok = await ask('Restore this booking?', `${b.clientName}, ${rangeLabel(b, true)}. It counts again with its whole price.`
+    + (clash.length ? ` Careful, already booked on these dates: ${clash.map((x) => `${x.clientName} (${rangeLabel(x)})`).join(', ')}.` : ''),
     [{ label: 'Yes, restore it', value: true, cls: 'primary' }], 'No');
   if (!ok) return;
   const latest = findBooking(b.id);
@@ -1633,7 +1645,7 @@ function detailScreen() {
       row('Paid to', showName(b.paidTo)),
       b.restPaid ? row('Rest paid', fullMoney(b.restPaid)) : null,
       b.restPaid ? row('Rest paid to', showName(b.restTo)) : null,
-      isCancelled(b) ? null : row('Remaining', priced ? fullMoney(b.price - (b.advance || 0)) : ''),
+      isCancelled(b) ? null : row('Remaining', priced ? fullMoney(dueOf(b)) : ''),
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
       row('Notes', b.notes)),
@@ -1653,7 +1665,7 @@ function openForm(booking, day) {
   const b = booking || {};
   const values = {
     startDate: b.startDate || day || '',
-    endDate: str(b.endDate),
+    endDate: b.id && isStay(b) ? leaveDay(b) : '',         // in the form it is the check-out day
     service: str(b.service),
     newService: '',
     clientName: str(b.clientName),
@@ -1755,7 +1767,7 @@ function stepper(key, label) {
 function draftRange() {
   const { startDate, endDate } = state.draft.values;
   if (!isDate(startDate)) return null;
-  return { startDate, endDate: isDate(endDate) && endDate > startDate ? endDate : null };
+  return { startDate, ...nightsUntil(startDate, endDate) };
 }
 
 /** For a sleep-over: shows what the chosen dates mean, so the leaving day is not typed as end date. */
@@ -1788,12 +1800,14 @@ function readDraft() {
   const rest = parseMoney(v.restPaid);
   const restTo = cleanText(v.restTo === NEW_OPTION ? v.newRestName : v.restTo);
   if (!isDate(v.startDate)) errors.push(['startDate', 'Choose the start date.']);
-  else if (v.endDate && v.endDate < v.startDate) errors.push(['endDate', 'The end date is before the start date.']);
+  else if (v.endDate && v.endDate < v.startDate) errors.push(['endDate', 'The check-out day is before the start date.']);
+  else if (v.endDate === v.startDate && SLEEP_SERVICES.includes(service)) errors.push(['endDate', 'The check-out day must be after the start date.']);
   if (!service) errors.push([v.service === NEW_OPTION ? 'newService' : 'service', 'Choose the service.']);
   if (!cleanText(v.clientName)) errors.push(['clientName', "Write the client's name."]);
   if (Number.isNaN(price)) errors.push(['price', 'Write the price in numbers.']);
   if (Number.isNaN(first)) errors.push(['advance', 'Write the advance in numbers.']);
   if (Number.isNaN(rest)) errors.push(['restPaid', 'Write the rest in numbers.']);
+  if (price !== null && (first || 0) + (rest || 0) > price) errors.push([rest ? 'restPaid' : 'advance', 'The money paid is more than the price.']);
   if (ext.formErrors) errors.push(...ext.formErrors(v));
   if (errors.length) return { errors };
   const old = findBooking(state.draft.id);
@@ -1804,7 +1818,7 @@ function readDraft() {
       ...old,
       id: state.draft.id || newId(),
       startDate: v.startDate,
-      endDate: v.endDate || null,
+      ...nightsUntil(v.startDate, v.endDate),
       service: matchOption(serviceOptions(), service),
       clientName: v.clientName,
       phone: v.phone,
@@ -1889,15 +1903,22 @@ function formScreen() {
     return fill(remaining, 'Remaining: ', h('b', null, fullMoney(price - advance)));
   };
   const end = textInput('endDate', { type: 'date', min: v.startDate || null }, () => { clear.hidden = !v.endDate; checkDates(); });
-  const clear = button('Remove end date', () => { end.value = v.endDate = ''; clear.hidden = true; checkDates(); }, 'small');
+  const clear = button('Remove check-out day', () => { end.value = v.endDate = ''; clear.hidden = true; checkDates(); }, 'small');
   clear.hidden = !v.endDate;
-  const start = textInput('startDate', { type: 'date' }, () => { end.min = v.startDate; checkDates(); });
+  let from = v.startDate;
+  const start = textInput('startDate', { type: 'date' }, () => {
+    // another arrival day keeps the number of nights
+    if (isDate(from) && isDate(v.startDate) && v.endDate > from) end.value = v.endDate = addDays(v.endDate, daysBetween(from, v.startDate));
+    if (isDate(v.startDate)) from = v.startDate;
+    end.min = v.startDate;
+    checkDates();
+  });
   checkDates();
   checkMoney();
   return [header(state.draft.id ? 'Edit booking' : 'New booking', closeForm),
   h('main', { class: 'form', oninput: clearErrors, onchange: (e) => { clearErrors(e); checkDates(); } },
     field('Start date', start),
-    field('End date (only for more days)', end, clear),
+    field('Check-out day (for a sleep-over)', end, clear),
     warning,
     choice('service', 'newService', 'Service', serviceOptions(), 'Choose…', 'Other (write it)'),
     field('Client name', textInput('clientName', { type: 'text', autocapitalize: 'words' })),
@@ -1999,6 +2020,7 @@ function onResume() {
   straightenSoon();
   syncNow();
   if (state.today === todayStr()) return;
+  if (state.calDay === state.today) { state.calDay = todayStr(); state.calMonth = state.calDay.slice(0, 7); }      // a new day: the calendar follows
   state.today = todayStr();
   if (state.screen.name !== 'form' && !ext.formScreens?.includes(state.screen.name)) render();
 }

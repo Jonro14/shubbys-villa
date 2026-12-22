@@ -31,7 +31,6 @@
   const FUNDS = 'Funds';                                 // booking expense that puts money INTO the fund (was "Emergency + umeme")
   const FUND_START = '2026-12-21';                       // the fund had FUND_OPENING that day; only bookings from then on feed it
   const FUND_OPENING = 102000;
-  const LINES = 5;                                       // expenses shown in Funds; "See all" opens the calendar of them
   const FUND_KINDS = ['Umeme', 'Supplies', 'Cleaning', 'Repairs', 'Other'];      // categories of what the fund pays, + own ones
   const PAYERS = ['Shubila', 'Peace'];                   // who can pay a cost first, to be paid back by the fund; the first one is the owner
   const backTo = (e) => 'Paid back to ' + e.paidBy;      // the line of the paybacks among the totals by category
@@ -586,15 +585,14 @@
   // ---------------------------------------------------------------- the Funds tab (decision 86)
   // Money in: booking expenses of the kind "Funds". Money out: costs paid by the fund, and paybacks of costs Shubila or Peace paid first.
 
-  /** A line of what left the fund: a cost it paid, or money paid back to who paid first. */
-  const outLine = (m) => (m.type === 'back'
-    ? line(m.e.note || 'Extra cost', `${dayLabel(m.date, true)} · ${backTo(m.e)}`, '−' + chartMoney(m.amount), 'out', () => openExpense(m.e))
-    : line(fundKind(m.e), dayLabel(m.date, true) + (m.e.note ? ` · ${m.e.note}` : ''), '−' + chartMoney(m.amount), 'out', () => openExpense(m.e)));
+  /** A line of the calendar: a cost with who paid it, or money the fund paid back (not a new expense). */
+  const costLine = (e) => line(e.kind === 'fund' ? fundKind(e) : e.note || 'Extra cost',
+    (e.kind === 'fund' ? 'Paid by the fund' : `Paid by ${e.paidBy}`) + (e.kind === 'fund' && e.note ? ` · ${e.note}` : ''), chartMoney(e.amount), 'out', () => openExpense(e));
+  const backLine = (m) => line(m.e.note || 'Extra cost', `${backTo(m.e)} from the fund, not a new expense`, chartMoney(m.amount), 'in', () => openExpense(m.e));
 
   function fundsScreen() {
     const moves = fundMoves();
     const f = fundSums(moves);
-    const outs = moves.filter((m) => m.type === 'out');
     const owed = loans().map(asExtra);
     return [header('Funds'), h('main', { class: 'funds' },
       h('section', { class: 'fund-hero' + (f.left < 0 ? ' low' : '') },
@@ -603,46 +601,46 @@
       h('div', { class: 'totals' }, tile('Put in', chartMoney(f.putIn)), tile('Spent', chartMoney(f.spent)), tile('Paid back', chartMoney(f.back))),
       h('p', { class: 'muted' }, 'Put in = the "Funds" expenses you write in the bookings.'),
       button('Add an expense', () => openExpense(null, { kind: 'fund' }), 'primary'),
-      chartCard('Spent from the fund', outs.length > LINES ? `The last ${LINES}.` : '',
-        outs.length ? outs.slice(0, LINES).map(outLine) : h('p', { class: 'chart-note' }, 'Nothing yet.'),
-        outs.length || f.back ? button('See all in a calendar', () => go({ name: 'fundCalendar' }), 'secondary') : null),
       PAYERS.map((who) => chartCard('To pay back to ' + who, `${who} paid these first. Tap one to pay it back from the fund.`,
         extraOpenList(owed.filter((x) => x.by === who), openPayBack))),
-      extraHistoryButton(owed, () => go({ name: 'fundHistory' })))];
+      extraHistoryButton(owed, () => go({ name: 'fundHistory' })),
+      button('See all in a calendar', () => go({ name: 'fundCalendar' }), 'secondary'))];
   }
 
-  /** All that left the fund, by day; under it the chosen day and the month's totals by category. */
+  /** All the costs of the Funds section by day, whoever paid them; under it the chosen day and who paid how much in the month. */
   function fundCalendarScreen() {
     const s = state.screen;
     const month = s.month || state.today.slice(0, 7);
-    const all = fundMoves().filter((m) => m.type !== 'in' && m.date.startsWith(month));
-    const total = (list) => list.reduce((n, m) => n + m.amount, 0);
-    const day = s.day || (month === state.today.slice(0, 7) ? state.today : all.length ? all[0].date : month + '-01');
+    const costs = store.expenses.filter((e) => isMonthly(e) && ['fund', 'loan'].includes(e.kind) && e.date.startsWith(month)).sort(byExpenseDate).reverse();
+    const backs = fundMoves().filter((m) => m.type === 'back' && m.date.startsWith(month));
+    const day = s.day || (month === state.today.slice(0, 7) ? state.today : costs.length ? costs[0].date : month + '-01');
     const show = (next) => { Object.assign(s, next); redrawKeepingPlace(); };
     const cells = Array.from({ length: (toUTC(month + '-01').getUTCDay() + 6) % 7 }, () => h('span'));
     for (let d = month + '-01'; d.startsWith(month); d = addDays(d, 1)) {
-      const spent = total(all.filter((m) => m.date === d));
+      const spent = sum(costs.filter((e) => e.date === d));
       const at = d;
       cells.push(h('button', { type: 'button', 'data-day': d, onclick: () => show({ month, day: at }),
         class: 'day' + (spent ? ' booked' : '') + (d === state.today ? ' today' : '') + (d === day ? ' selected' : ''),
         'aria-label': `${dayLabel(d, true)}: ${spent ? fullMoney(spent) : 'nothing'}` },
       h('span', null, String(Number(d.slice(8)))), spent ? h('span', { class: 'day-spent' }, chartMoney(spent)) : null));
     }
-    const kindOf = (m) => (m.type === 'back' ? backTo(m.e) : fundKind(m.e));
-    const kinds = unique(all.map(kindOf)).map((name) => ({ name, value: total(all.filter((m) => kindOf(m) === name)) })).sort((a, b) => b.value - a.value);
-    const onDay = all.filter((m) => m.date === day);
-    return [header('Spent from the fund', () => go({ name: 'funds' })), h('main', null,
+    const fund = costs.filter((e) => e.kind === 'fund');
+    const kinds = unique(fund.map(fundKind)).map((name) => ({ name, value: sum(fund.filter((e) => fundKind(e) === name)) })).sort((a, b) => b.value - a.value);
+    const lines = [...costs.filter((e) => e.date === day).map(costLine), ...backs.filter((m) => m.date === day).map(backLine)];
+    const back = backs.reduce((n, m) => n + m.amount, 0);
+    return [header('Expenses', () => go({ name: 'funds' })), h('main', null,
       h('div', { class: 'cal-head' },
         button('‹', () => show({ month: addMonths(month, -1), day: '' }), 'round', { 'aria-label': 'Previous month' }),
         h('h2', null, monthName(month)),
         button('›', () => show({ month: addMonths(month, 1), day: '' }), 'round', { 'aria-label': 'Next month' })),
       h('div', { class: 'cal-grid' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => h('span', { class: 'weekday' }, d)), cells),
       h('h3', { class: 'part' }, dayLabel(day, true)),
-      onDay.length ? onDay.map(outLine) : h('p', { class: 'muted' }, 'Nothing spent this day.'),
-      chartCard(`Total of ${monthName(month)}`, '', kinds.length ? [
-        barRows(kinds.map((k) => ({ label: h('span', { class: 'hrow-name' }, k.name), value: k.value, text: chartMoney(k.value) }))),
-        h('div', { class: 'totals' }, tile('Together', fullMoney(total(all))))]
-        : h('p', { class: 'chart-note' }, 'Nothing spent this month.')))];
+      lines.length ? lines : h('p', { class: 'muted' }, 'Nothing spent this day.'),
+      chartCard(`Who paid in ${monthName(month)}`, '',
+        h('div', { class: 'totals' }, tile('The fund', chartMoney(sum(fund))), PAYERS.map((who) => tile(who, chartMoney(sum(costs.filter((e) => e.kind === 'loan' && e.paidBy === who)))))),
+        h('div', { class: 'totals' }, tile('Together', fullMoney(sum(costs)))),
+        back ? h('p', { class: 'chart-note' }, `The fund also paid back ${fullMoney(back)} this month. It is not a new expense.`) : null),
+      kinds.length ? chartCard('What the fund paid', '', barRows(kinds.map((k) => ({ label: h('span', { class: 'hrow-name' }, k.name), value: k.value, text: chartMoney(k.value) })))) : null)];
   }
 
   const editExtra = (x) => openExpense(store.expenses.find((e) => e.id === x.id));
@@ -748,11 +746,11 @@
     const s = splitOf(b);
     const counted = b.startDate >= BALANCE_START && !waitingFor(b);
     return chartCard('Booking checklist', '',
-      step(!due, isCancelled(b) ? 'Cancelled, the advance is kept' : due ? `${group(due)} still due` : 'Fully paid', 'Mark fully paid', () => markPaid(b), 'paid-btn'),
+      noPrice(b) ? step(false, 'No price written', 'Write the price', () => openForm(b)) : step(!due, isCancelled(b) ? 'Cancelled, the advance is kept' : due ? `${group(due)} still due` : 'Fully paid', 'Mark fully paid', () => markPaid(b), 'paid-btn'),
       unknownPayments(b).length ? step(false, 'Who got the money?', 'Write who got it', () => writeWho(b)) : null,
       step(b.closed, b.closed ? 'All expenses are in' : 'Are all expenses written?', 'All expenses are in', () => closeExpenses(b)),
-      b.closed ? [h('div', { class: 'totals' }, tile('Peace 30%', signed(s.peace)), tile('Shubila 70%', signed(s.shubila))),
-        h('p', { class: 'chart-note' }, `${signed(priceOf(b))} − ${signed(s.spent)} of expenses = ${signed(s.left)} to share.`),
+      b.closed ? [noPrice(b) ? null : h('div', { class: 'totals' }, tile('Peace 30%', signed(s.peace)), tile('Shubila 70%', signed(s.shubila))),
+        noPrice(b) ? null : h('p', { class: 'chart-note' }, `${signed(priceOf(b))} − ${signed(s.spent)} of expenses = ${signed(s.left)} to share.`),
         h('p', { class: 'chart-note' }, b.startDate < BALANCE_START ? 'Already in the start amount of S&P.'
           : counted ? 'It is in the balance (S&P).' : 'Not in the balance yet: finish the steps above.'),
         button('Expenses are not finished', () => reopenExpenses(b), 'secondary')]
@@ -788,7 +786,7 @@
     if (!who) return;
     const s = splitOf(b);
     const byHand = expensesOf(b.id).filter((e) => e.category === PEACE && e.id !== partId(b));
-    const ok = await ask('Are all expenses in?', `${fullMoney(priceOf(b))} − ${signed(s.spent)} of expenses = ${signed(s.left)}. Peace gets ${signed(s.peace)}, Shubila ${signed(s.shubila)}.`
+    const ok = await ask('Are all expenses in?', noPrice(b) ? 'The money is shared when the price is written.' : `${fullMoney(priceOf(b))} − ${signed(s.spent)} of expenses = ${signed(s.left)}. Peace gets ${signed(s.peace)}, Shubila ${signed(s.shubila)}.`
       + (byHand.length ? ` This replaces the ${signed(sum(byHand))} written for Peace by hand.` : ''),
     [{ label: 'Yes, all are in', value: true, cls: 'primary' }]);
     const latest = findBooking(b.id);                      // it may have changed on another device meanwhile
@@ -798,7 +796,7 @@
       await saveBooking({ ...latest, ...who, closed: true, updatedAt: new Date().toISOString() });
       redrawKeepingPlace();
       const { total } = balance();
-      toast(waitingFor(findBooking(b.id)) || b.startDate < BALANCE_START ? 'Money shared' : `${owesText(total)}${total ? ' ' + group(Math.abs(total)) : ''}`);
+      toast(noPrice(b) ? 'Saved' : waitingFor(findBooking(b.id)) || b.startDate < BALANCE_START ? 'Money shared' : `${owesText(total)}${total ? ' ' + group(Math.abs(total)) : ''}`);
     } catch (e) {
       console.error(e);
       await tell('Not saved', 'Could not save. Try again.');
@@ -819,7 +817,8 @@
   }
 
   /** Why a booking is not in the balance yet, or ''. */
-  const waitingFor = (b) => (!b.closed ? 'expenses not finished' : dueOf(b) ? `${group(dueOf(b))} still due`
+  const noPrice = (b) => b.price === null && !isCancelled(b);
+  const waitingFor = (b) => (!b.closed ? 'expenses not finished' : noPrice(b) ? 'no price written' : dueOf(b) ? `${group(dueOf(b))} still due`
     : paymentsOf(b).some((p) => !personOf(p.to)) ? 'write who got the money' : '');
 
   /** What a finished booking moves: above 0, Peace gives it to Shubila. */
@@ -931,7 +930,7 @@
     const back = state.screen.back?.name === 'payBack' ? { name: 'funds' } : state.screen.back || { name: 'calendar' };
     if (!draft || !isDate(draft.date)) return back;
     if (back.name === 'monthExpenses') return { ...back, month: draft.date.slice(0, 7) };
-    return back.name === 'fundCalendar' && draft.kind === 'fund' ? { ...back, month: draft.date.slice(0, 7), day: draft.date } : back;
+    return back.name === 'fundCalendar' && ['fund', 'loan'].includes(draft.kind) ? { ...back, month: draft.date.slice(0, 7), day: draft.date } : back;
   };
 
   function field(label, control, extra) {
@@ -1018,6 +1017,12 @@
     const tooEarly = `The fund started on ${dayLabel(FUND_START, true)}. Choose that day or later.`;
     const dayProblem = booking ? '' : !isDate(d.date) ? 'Choose the day.' : d.kind === 'fund' && d.date < FUND_START ? tooEarly : '';
     if (dayProblem) { document.getElementById('e-day').textContent = dayProblem; return; }
+    const before = store.expenses.find((e) => e.id === d.id);
+    const own0 = before && !before.bookingId && before.kind === 'fund' ? before.amount : 0;      // already taken from the fund
+    if (!booking && d.kind === 'fund' && amount > own0 && amount > inFund() + own0) {
+      document.getElementById('e-amount').textContent = `${fundShort()} If somebody else paid, choose who under "Who paid?".`;
+      return;
+    }
     let paidBack = 0;
     let paybacks = d.paybacks || [];
     if (!booking && d.kind === 'loan') {
@@ -1329,7 +1334,7 @@
     calTop: OWNER ? calTop : undefined,
     backupReminder: OWNER,                        // the workers make a backup when they want; nothing asks them to (decision 86)
     // the calendar draws a booking solid only when its expenses are in: both steps of "Booking checklist"; older bookings: one is written
-    expensesIn: (b) => (hasSteps(b) ? b.closed : store.expenses.some((e) => e.bookingId === b.id)),
+    expensesIn: (b) => (hasSteps(b) ? b.closed && !noPrice(b) : store.expenses.some((e) => e.bookingId === b.id)),
     cardTop,
     cardBadges,
     init,
