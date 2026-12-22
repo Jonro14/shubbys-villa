@@ -566,7 +566,7 @@
       h('p', { class: 'muted' }, 'Paid with your own money (wifi, allowance...). They come off your profit. Only you see them.'),
       h('div', { class: 'totals' }, tile(monthName(month), fullMoney(sum(list)))),
       button('Add a general expense', () => openExpense(null, { kind: 'own', month }), 'primary'),
-      list.length ? list.map((e) => line(e.note || ownKind(e) || 'Expense', dayLabel(e.date) + (e.note && ownKind(e) ? ` · ${ownKind(e)}` : ''), chartMoney(e.amount), 'out', () => openExpense(e)))
+      list.length ? list.map((e) => line(ownKind(e) || e.note || 'Expense', dayLabel(e.date) + (e.note && ownKind(e) ? ` · ${e.note}` : ''), chartMoney(e.amount), 'out', () => openExpense(e)))
         : h('p', { class: 'muted' }, 'Nothing in this month yet.'))];
   }
 
@@ -576,7 +576,7 @@
   /** A line of what left the fund: a cost it paid, or money paid back to who paid first. */
   const outLine = (m) => (m.type === 'back'
     ? line(m.e.note || 'Extra cost', `${dayLabel(m.date, true)} · ${backTo(m.e)}`, '−' + chartMoney(m.amount), 'out', () => openExpense(m.e))
-    : line(m.e.note || fundKind(m.e), `${dayLabel(m.date, true)} · ${fundKind(m.e)}`, '−' + chartMoney(m.amount), 'out', () => openExpense(m.e)));
+    : line(fundKind(m.e), dayLabel(m.date, true) + (m.e.note ? ` · ${m.e.note}` : ''), '−' + chartMoney(m.amount), 'out', () => openExpense(m.e)));
 
   function fundsScreen() {
     const moves = fundMoves();
@@ -717,8 +717,9 @@
       booking || d.kind === 'loan' ? null : field('Category', select, [newCategory, h('div', { class: 'error', id: 'e-category' })]),
       d.forBooking ? field('For which booking?', bookingSelect, booking
         ? h('p', { class: 'muted' }, 'It is counted on the day this booking starts.') : null) : null,
-      field(booking ? 'Note' : 'What for?', h('input', { id: 'f-note', type: 'text', autocomplete: 'off', value: d.note,
-        placeholder: own ? '' : booking ? '' : 'e.g. Umeme', oninput: (ev) => { d.note = ev.target.value; } })),
+      // a cost somebody paid first has no category: its notes are its title in the boxes
+      field('Notes', h('textarea', { id: 'f-note', rows: 3, autocomplete: 'off', value: d.note,
+        placeholder: !booking && d.kind === 'loan' ? 'What it was, and anything else useful' : 'Anything else useful', oninput: (ev) => { d.note = ev.target.value; } })),
       d.id ? button('Delete this expense', confirmDeleteExpense, 'danger-outline') : null),
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
   }
