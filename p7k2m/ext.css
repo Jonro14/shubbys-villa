@@ -61,3 +61,16 @@
 .step-mark { display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid var(--muted); border-radius: 50%; font-size: 16px; }
 .step.done .step-mark { border-color: var(--paid); background: var(--paid-bg); }
 .step .btn { grid-column: 1 / -1; margin: 4px 0 0; }
+.day-spent.less { color: var(--paid); }
+/* who paid (Funds) or what it is (S&P): a small circle in the day, the legend and the lines */
+.marks { display: flex; gap: 3px; }
+.mark, .legend i.mark { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c-fund); }
+.mark.shubila, .legend i.mark.shubila { background: var(--c-exp-month); }
+.mark.peace, .legend i.mark.peace { background: var(--c-exp-book); }
+.mark.done, .legend i.mark.done { background: var(--c-paid); }
+.mark.open, .legend i.mark.open { background: transparent; border: 2px solid var(--c-exp-book); }
+.mark.given, .legend i.mark.given { background: var(--stay); }
+.mark.start, .legend i.mark.start { background: var(--muted); }
+.legend i.mark { width: 12px; height: 12px; }
+.hist-what > .mark { margin-right: 7px; }
+.funds .cal-head { margin-top: 18px; }

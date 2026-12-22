@@ -9,7 +9,7 @@
 
 const APP_ID = 'shubbys_villa';        // database and backup name: NEVER rename
 // Optional extension: another page may define window.villaExt (tabs, screens, formScreens, detail, charts, backup,
-// banners, title, init, dbName, formValues, formField, formErrors, afterSave, expensesIn, calTop, overall, cardTop, cardBadges,
+// banners, title, init, dbName, expensesIn, calTop, overall, cardTop, cardBadges,
 // deleteNote, afterDelete) before this file. Both pages load p7k2m/ext.js; without it the app still works, only without expenses.
 const ext = window.villaExt || {};
 const DB_NAME = ext.dbName || APP_ID;     // an extension may use its own database name
@@ -441,7 +441,7 @@ const state = {
   stayMonth: '',
   chartMonth: null,                     // chosen month ('' = none, null = not chosen yet: this month)
   draft: null,
-  listScroll: 0,
+  scrolls: {},                          // how far down each screen was left
   today: todayStr(),
 };
 
@@ -681,10 +681,13 @@ function straightenSoon() {
 
 function go(screen) {
   document.activeElement?.blur?.();       // a field that disappears with the keyboard open leaves the page shifted on iPhone
-  if (state.screen.name === 'list') state.listScroll = window.scrollY;
+  const from = state.screen.name;
+  state.scrolls[from] = window.scrollY;
   state.screen = screen;
   render();
-  window.scrollTo(0, screen.name === 'list' ? state.listScroll : 0);
+  // back from a page without tabs (a booking, a form) to a long page: where it was left
+  const kept = screen.name === 'list' || (['funds', 'balance'].includes(screen.name) && !TABS.some(([name]) => name === from));
+  window.scrollTo(0, kept ? state.scrolls[screen.name] || 0 : 0);
   straightenSoon();
 }
 
@@ -1681,7 +1684,6 @@ function openForm(booking, day) {
     kids: b.kids || 0,
     guestsText: str(b.guestsText),
     notes: str(b.notes),
-    ...ext.formValues?.(b.id),
   };
   state.draft = { id: b.id || null, values, original: JSON.stringify(values), back: state.screen };
   go({ name: 'form' });
@@ -1808,7 +1810,6 @@ function readDraft() {
   if (Number.isNaN(first)) errors.push(['advance', 'Write the advance in numbers.']);
   if (Number.isNaN(rest)) errors.push(['restPaid', 'Write the rest in numbers.']);
   if (price !== null && (first || 0) + (rest || 0) > price) errors.push([rest ? 'restPaid' : 'advance', 'The money paid is more than the price.']);
-  if (ext.formErrors) errors.push(...ext.formErrors(v));
   if (errors.length) return { errors };
   const old = findBooking(state.draft.id);
   const noSteps = !v.adults && !v.kids;
@@ -1874,7 +1875,6 @@ async function submitForm() {
   try {
     await saveBooking(booking);
     await rememberOptions(booking);
-    await ext.afterSave?.(booking, state.draft.values);
     const back = state.draft.back;
     state.draft = null;
     state.calDay = booking.startDate;
@@ -1930,7 +1930,6 @@ function formScreen() {
     state.draft.id ? [moneyField('restPaid', 'Rest paid', checkMoney),
       choice('restTo', 'newRestName', 'Who got the rest?', nameOptions(), '—', 'New name (write it)')] : null,
     remaining,
-    ext.formField?.(),
     h('div', { class: 'field' }, h('span', { class: 'label' }, 'Guests'),
       stepper('adults', 'Adults'),
       stepper('kids', 'Kids')),
