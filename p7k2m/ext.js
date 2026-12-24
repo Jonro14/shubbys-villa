@@ -34,7 +34,7 @@
   const FUND_KINDS = ['Umeme', 'Supplies', 'Cleaning', 'Repairs', 'Other'];      // categories of what the fund pays, + own ones
   const PAYERS = ['Shubila', 'Peace'];                   // who can pay a cost first, to be paid back by the fund; the first one is the owner
   const backTo = (e) => 'Paid back to ' + e.paidBy;      // the line of the paybacks among the totals by category
-  const CATEGORIES = ['Household', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
+  const CATEGORIES = ['Fruit and drinks', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
   const EXTRA = 'Extra expenses';                       // category of every cost of the Funds section; not a choice
   const OWN = 'Monthly expenses';                       // stored category of the owner's own-money expenses without a category (all before v42): NEVER rename; not a choice
   const OWN_NAME = 'General Expenses';                  // the name she sees for them (decision 94)
@@ -77,7 +77,7 @@
     return out;
   }
 
-  const fundsName = (category) => (/emerg.*umeme/i.test(category) ? FUNDS : category);      // its old name
+  const kindName = (category) => (/emerg.*umeme/i.test(category) ? FUNDS : /^household$/i.test(category) ? CATEGORIES[0] : category);      // old names, still stored
 
   /** Fills defaults. Returns null if the record has no valid date or amount. */
   function normalizeExpense(raw) {
@@ -94,7 +94,7 @@
       id: cleanText(raw.id) || newId(),
       date: raw.date,
       amount: Math.round(amount),
-      category: fundsName(cleanText(raw.category)) || 'Other',
+      category: kindName(cleanText(raw.category)) || 'Other',
       note: cleanText(raw.note),
       bookingId: cleanText(raw.bookingId),                // '' = a general expense, not for one booking
       kind,                                               // only used without a booking
@@ -122,7 +122,7 @@
   const isLive = (e) => !e.bookingId || Boolean(findBooking(e.bookingId));
   const datedExpenses = () => store.expenses.filter((e) => isLive(e) && !isGive(e)).map(dated);
 
-  const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.filter((e) => e.bookingId).map((e) => e.category)].map(fundsName))
+  const categoryOptions = () => unique([...CATEGORIES, ...store.meta.customCategories, ...store.expenses.filter((e) => e.bookingId).map((e) => e.category)].map(kindName))
     .filter((c) => c !== EXTRA && c !== OWN && c !== OWN_NAME);       // not choices: costs without a booking have them
   const expensesOf = (bookingId) => store.expenses.filter((e) => e.bookingId === bookingId).sort(byExpenseDate);
   /** Without a booking: a cost of the Funds section, or the owner's own (`isOwn`). */
@@ -1088,12 +1088,14 @@
     // Peace is no choice (decision 103): the app works out her part. One written by hand before keeps it until the booking is shared.
     const byHand = booking && !booking.closed && store.expenses.some((e) => e.id === d.id && e.category === PEACE);
     const options = booking ? categoryOptions().filter((c) => c !== PEACE || byHand) : own ? ownKinds() : fundKinds();
-    if (d.category !== NEW_OPTION && !options.includes(d.category)) d.category = own ? '' : 'Other';       // e.g. Peace, in a booking that is closed
+    if (d.category !== NEW_OPTION && !options.includes(d.category)) d.category = own || booking ? '' : 'Other';       // e.g. Peace, in a booking that is closed
     const select = h('select', {
       id: 'f-category',
       value: d.category,
       onchange: (e) => { d.category = e.target.value; render(); },
-    }, d.category === '' ? h('option', { value: '' }, 'Choose') : null, options.map((o) => h('option', { value: o }, o)), h('option', { value: NEW_OPTION }, 'New category (write it)'));
+    }, d.category === '' ? h('option', { value: '' }, 'Choose') : null, options.filter((o) => o !== 'Other').map((o) => h('option', { value: o }, o)),
+    h('option', { value: NEW_OPTION }, 'New category (write it)'),
+    options.includes('Other') ? h('option', { value: 'Other' }, 'Other') : null);      // always the last one (decision 104)
     const newCategory = d.category === NEW_OPTION
       ? h('input', { id: 'f-newCategory', type: 'text', placeholder: 'Category name', value: d.newCategory,
         oninput: (e) => { d.newCategory = e.target.value; } }) : null;
@@ -1143,8 +1145,8 @@
       document.getElementById('e-amount').textContent = `${fundShort()} If somebody else paid, choose who under "Who paid?".`;
       return;
     }
-    // a general expense needs its category; an older one without it may stay so
-    if (own && !(d.category === NEW_OPTION ? cleanText(d.newCategory) : d.category || store.expenses.some((e) => e.id === d.id && isOwn(e)))) {
+    // the category is needed; an older general expense without it may stay so
+    if ((own || booking) && !(d.category === NEW_OPTION ? cleanText(d.newCategory) : d.category || store.expenses.some((e) => e.id === d.id && isOwn(e)))) {
       document.getElementById('e-category').textContent = d.category === NEW_OPTION ? 'Write the category.' : 'Choose the category.';
       return;
     }
@@ -1154,7 +1156,7 @@
     }
     let category = d.category === NEW_OPTION ? cleanText(d.newCategory) || 'Other' : d.category;
     category = (booking ? categoryOptions() : own ? ownKinds() : fundKinds()).find((o) => o.toLowerCase() === category.toLowerCase()) || category;   // 'household' = 'Household'
-    category = fundsName(category);
+    category = kindName(category);
     if (own && !category) category = OWN;
     else if ([EXTRA, OWN, OWN_NAME].some((c) => c.toLowerCase() === category.toLowerCase())) category = 'Other';
     const now = new Date().toISOString();
