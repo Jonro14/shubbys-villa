@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump on EVERY change of any file in app/, or her phone keeps the old version.
-const CACHE_VERSION = 'v47';
+const CACHE_VERSION = 'v48';
 
 // All GitHub Pages sites of one account share the origin: only touch caches with this prefix.
 const PREFIX = 'shubbys-villa-';

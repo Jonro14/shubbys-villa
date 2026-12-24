@@ -843,7 +843,7 @@ function extraHistoryButton(list, openHistory) {
   return settled.length ? button(`History (${settled.length} paid back)`, openHistory, 'secondary') : null;
 }
 
-/** The history page: only for looking and checking. */
+/** The history page: tap a line for its details. */
 function extraHistoryPage(list, onTap, back) {
   const settled = extrasSettled(list);
   return [header('History', back), h('main', null,
@@ -1552,6 +1552,9 @@ function row(label, value) {
   return value ? h('div', { class: 'row' }, h('dt', null, label), h('dd', null, value)) : null;
 }
 
+/** The button that changes what is written in a box, at the end of that box. */
+const boxButton = (control) => (control ? h('div', { class: 'box-button' }, control) : null);
+
 async function markPaid(b) {
   const who = await ask('Mark fully paid?', `${b.clientName}: the whole price, ${fullMoney(b.price)}, is paid. Who got the last ${fullMoney(dueOf(b))}?`,
     PAID_TO.map((name) => ({ label: showName(name) + ' got it', value: name, cls: 'primary' })));
@@ -1630,6 +1633,7 @@ function contactButtons(b) {
 function detailScreen() {
   const b = findBooking(state.screen.id);
   const back = state.screen.from || 'calendar';
+  const look = back === 'balance';                          // from S&P: only to look at (decision 100)
   if (!b) return [header('Booking', () => go({ name: back }))];
   const priced = b.price !== null;
   const advance = b.advance === null ? (priced ? fullMoney(0) : '') : fullMoney(b.advance - b.restPaid);   // nothing written = nothing paid
@@ -1651,13 +1655,13 @@ function detailScreen() {
       isCancelled(b) ? null : row('Remaining', priced ? fullMoney(dueOf(b)) : ''),
       row('Guests', guestsLabel(b)),
       row('Phone', b.phone),
-      row('Notes', b.notes)),
-    ext.detail?.(b),
-    dueOf(b) && !ext.hasSteps?.(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
-    button('Edit', () => openForm(b), 'secondary'),
+      row('Notes', b.notes),
+      look ? null : boxButton(button('Edit', () => openForm(b), 'secondary'))),
+    ext.detail?.(b, look),
+    look ? null : [dueOf(b) && !ext.hasSteps?.(b) ? button('Mark fully paid', () => markPaid(b), 'paid-btn') : null,
     isCancelled(b) ? button('Restore booking', () => restoreBooking(b), 'secondary')
       : button('Mark as cancelled', () => cancelBooking(b), 'secondary'),
-    button('Delete', () => confirmDelete(b, back), 'danger-outline'))];
+    button('Delete', () => confirmDelete(b, back), 'danger-outline')])];
 }
 
 // ---------------------------------------------------------------- add / edit form

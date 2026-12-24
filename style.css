@@ -456,6 +456,8 @@ svg.chart { display: block; width: 100%; height: auto; margin-top: 8px; -webkit-
 dl { margin: 18px 0 10px; padding: 0 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
 .row { padding: 10px 0; border-top: 1px solid var(--line); }
 .row:first-child { border-top: 0; }
+.box-button { padding: 12px 0 14px; border-top: 1px solid var(--line); }
+.box-button .btn { margin: 0; }
 dt { color: var(--muted); font-size: 14px; }
 dd { margin: 0; font-size: 21px; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 

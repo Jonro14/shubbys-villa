@@ -175,6 +175,8 @@
   const categoryOf = (e) => (isOwn(e) ? OWN_NAME : isMonthly(e) ? EXTRA : e.category);
   /** A cost to pay back in the shape of the villa app's boxes (app.js extraBox). */
   const asExtra = (e) => ({ id: e.id, date: dated(e).date, amount: e.amount, paidBack: e.paidBack, note: e.note || (fundKind(e) === 'Other' ? '' : fundKind(e)), by: e.paidBy });
+  /** The name of a cost of Funds: its notes, else its category. */
+  const titleOf = (e) => asExtra(e).note || 'Extra cost';
   const bookingLabel = (b) => `${rangeLabel(b)} · ${b.clientName || b.service}`;
   /** Money received from a booking: the advance, at most what it is worth (a cancelled booking: its advance). */
   const receivedOf = (b) => paidOf(b);          // app.js loads after this file: look it up when called
@@ -474,7 +476,7 @@
   function csvText() {
     const rows = store.expenses.map(dated).sort(byExpenseDate).map((e) => {
       const b = e.bookingId ? findBooking(e.bookingId) : null;
-      return [e.date, (isOwn(e) && ownKind(e)) || categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN_NAME : isGive(e) ? 'Given by ' + e.paidBy : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by ' + e.paidBy)];
+      return [e.date, isGive(e) ? 'Money given' : (isOwn(e) && ownKind(e)) || categoryOf(e), e.amount, e.paidBack || '', e.note, b ? bookingLabel(b) : (e.bookingId ? 'Booking removed' : isOwn(e) ? OWN_NAME : isGive(e) ? 'Given by ' + e.paidBy : e.kind === 'fund' ? 'Funds: paid by the fund' : 'Funds: paid by ' + e.paidBy)];
     });
     const lines = [['Date', 'Category', 'Amount', 'Paid back', 'Note', 'Booking'], ...rows].map((row) => row.map(csvCell).join(','));
     return '﻿' + lines.join('\r\n') + '\r\n';
@@ -546,16 +548,17 @@
 
   // ---------------------------------------------------------------- expense cards (booking details and List)
 
-  /** An expense on its booking's page: amount, kind and note (no date of its own); tap it to change it. */
-  function expenseCard(e) {
-    return h('button', { type: 'button', class: 'card expense' + (dated(e).date < state.today ? ' past' : ''), onclick: () => openExpense(e) },
+  /** An expense on its booking's page: amount, kind and note (no date of its own); tap it to change it, unless it is only to look at. */
+  function expenseCard(e, look) {
+    const cls = 'card expense' + (dated(e).date < state.today ? ' past' : '');
+    return h(look ? 'div' : 'button', look ? { class: cls } : { type: 'button', class: cls, onclick: () => openExpense(e) },
       h('span', { class: 'card-row' }, h('span', { class: 'card-date' }, fullMoney(e.amount)), h('span', { class: 'tag' }, e.category)),
       e.paidBy !== PEACE && e.category !== PEACE ? h('span', { class: 'card-guests' }, `Paid by ${e.paidBy}`) : null,
       e.note ? h('span', { class: 'card-guests' }, e.note) : null);
   }
 
-  /** One line of a list: what, small text under it, amount. */
-  const line = (what, small, amount, cls, onclick) => h('button', { type: 'button', class: 'hist-line', onclick },
+  /** One line of a list: what, small text under it, amount. Without `onclick` it is only to look at. */
+  const line = (what, small, amount, cls, onclick) => h(onclick ? 'button' : 'div', onclick ? { type: 'button', class: 'hist-line', onclick } : { class: 'hist-line' },
     h('span', { class: 'hist-what' }, what, h('small', null, small)), h('b', { class: cls }, amount));
 
   // ---------------------------------------------------------------- monthly expenses: the owner's own money (her page only)
@@ -583,6 +586,7 @@
   }
 
   // ---------------------------------------------------------------- the Funds tab (decision 86)
+  // Two things are done here (decision 100): add an expense and pay one back. Mistakes are corrected on the page of the cost (101, 102).
   // Money in: booking expenses of the kind "Funds". Money out: costs paid by the fund, and paybacks of costs Shubila or Peace paid first.
 
   /** Who paid, each with its own colour. */
@@ -592,8 +596,8 @@
 
   /** A line of the calendar: a cost with who paid it, or money the fund paid back (not a new expense). */
   const costLine = (e) => line([dot(paidByKey(e)), fundKind(e)], (e.kind === 'fund' ? 'Paid by the fund' : `Paid by ${e.paidBy}`) + (e.note ? ` · ${e.note}` : ''),
-    chartMoney(e.amount), 'out', () => openExpense(e));
-  const backLine = (m) => line(asExtra(m.e).note || 'Extra cost', `${backTo(m.e)} from the fund, not a new expense`, chartMoney(m.amount), 'in', () => openExpense(m.e));
+    chartMoney(e.amount), 'out', () => seeCost(e));
+  const backLine = (m) => line(titleOf(m.e), `${backTo(m.e)} from the fund, not a new expense`, chartMoney(m.amount), 'in', () => seeCost(m.e));
 
   /** A month with a mark for each thing of a day. `view` = { month, day } ('' = now) keeps what was chosen; `inDay(day)` = { text, cls, marks, label }
    *  or null; `lines(day)` = what is under the grid. */
@@ -665,8 +669,6 @@
     kinds.length ? chartCard('What it was for', '', barRows(kinds.map((k) => ({ label: h('span', { class: 'hrow-name' }, k.name), value: k.value, text: chartMoney(k.value) })))) : null];
   }
 
-  const editExtra = (x) => openExpense(store.expenses.find((e) => e.id === x.id));
-
   // ---- paying back a cost somebody paid first: only the amount to return is typed, always from the fund, dated today
 
   const inFund = () => Math.max(0, fundSums(fundMoves()).left);
@@ -678,6 +680,9 @@
     go({ name: 'payBack' });
   }
 
+  /** The amount: Shubila's app corrects all, Peace's app what the fund or Peace paid (decision 101). Deleting is for both (102). */
+  const mayCorrect = (e) => OWNER || e.kind === 'fund' || e.paidBy === PEACE;
+
   function payBackScreen() {
     const e = store.expenses.find((x) => x.id === payBack.id);
     const back = () => go({ name: 'funds' });
@@ -685,14 +690,106 @@
     const left = e.amount - e.paidBack;
     const most = Math.min(left, inFund());                 // never more than the fund has
     return [header(`Pay back to ${e.paidBy}`, back), h('main', { class: 'form' },
-      h('dl', null, row('What', asExtra(e).note || 'Extra cost'), row(`${e.paidBy} paid`, fullMoney(e.amount)),
-        e.paidBack ? row('Returned before', fullMoney(e.paidBack)) : null, row('Still to return', fullMoney(left))),
+      h('dl', null, row('What', titleOf(e)), row(`${e.paidBy} paid`, fullMoney(e.amount)),
+        e.paidBack ? row('Returned before', fullMoney(e.paidBack)) : null, row('Still to return', fullMoney(left)), boxButton(correctButton(e))),
       field('How much is returned now? (TZS)', h('input', { id: 'f-return', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 45000 or 45k',
         value: payBack.text, oninput: (ev) => { payBack.text = ev.target.value; } }),
       [h('div', { class: 'error', id: 'e-return' }), most ? button(`${most < left ? 'What the fund has' : 'All'}: ${group(most)}`, () => { payBack.text = String(most); render(); }, 'secondary') : null]),
       h('p', { class: 'muted' }, `It comes out of the fund, which has ${fullMoney(fundSums(fundMoves()).left)} now.`),
-      button('Correct or delete this cost', () => editExtra(e), 'quiet')),
+      paybackLines(e), deleteCostButton(e, back)),
     h('div', { class: 'savebar' }, button('Cancel', back, 'quiet'), button('Pay back', submitPayBack, 'primary'))];
+  }
+
+  // ---- mistakes in Funds and S&P: both apps correct them (decision 102)
+
+  const seeCost = (e, back = 'funds') => go({ name: 'cost', id: e.id, back });
+  const gone = (title, back) => [header(title, back), h('main', null, h('p', { class: 'muted' }, 'This was deleted on another device.'))];
+  const payerOf = (e) => (e.kind === 'fund' ? 'the fund' : e.paidBy);
+
+  const correctButton = (e) => (!mayCorrect(e) ? null
+    : button(`Correct what ${payerOf(e)} paid`, () => { fix = String(e.amount); go({ name: 'correct', id: e.id, back: state.screen }); }, 'secondary'));
+
+  /** Each time the fund paid something back, with its own Delete: the money goes back into the fund. */
+  const paybackLines = (e) => (e.paybacks.length ? [h('h3', { class: 'part' }, `Paid back to ${e.paidBy}`), e.paybacks.map((p) => h('div', { class: 'hist-line' },
+    h('span', { class: 'hist-what' }, fullMoney(p.amount), h('small', null, dayLabel(p.date, true))),
+    button('Delete', () => deletePayback(e.id, p), 'small', { 'aria-label': `Delete the ${group(p.amount)} paid back` })))] : null);
+
+  /** Asks, then runs `action`. Returns true if it was done. */
+  async function sureDelete(question, text, action) {
+    if (!await ask(question, text, [{ label: 'Yes, delete', value: true, cls: 'danger' }])) return false;
+    try {
+      await action();
+    } catch (err) {
+      console.error(err);
+      await tell('Not deleted', 'Could not delete. Try again.');
+      return false;
+    }
+    toast('Deleted');
+    return true;
+  }
+
+  async function deletePayback(id, p) {
+    const done = await sureDelete('Delete this money paid back?', `${fullMoney(p.amount)} · ${dayLabel(p.date, true)}. It goes back into the fund.`, async () => {
+      const e = store.expenses.find((x) => x.id === id);     // it may have changed on another device meanwhile
+      const at = e ? e.paybacks.findIndex((x) => x.date === p.date && x.amount === p.amount) : -1;
+      if (at < 0) return;
+      await saveExpense(normalizeExpense({ ...e, paidBack: e.paidBack - p.amount, paybacks: e.paybacks.filter((_, i) => i !== at), updatedAt: new Date().toISOString() }));
+    });
+    if (done) redrawKeepingPlace();
+  }
+
+  const deleteCostButton = (e, back) => button('Delete this expense', async () => {
+    const fromFund = fundMoves().filter((m) => m.e.id === e.id).reduce((n, m) => n + m.amount, 0);
+    const text = `${fullMoney(e.amount)} · ${titleOf(e)} · ${dayLabel(e.date, true)}.${fromFund ? ` ${fullMoney(fromFund)} goes back into the fund.` : ''}`;
+    if (await sureDelete('Delete this expense?', text, () => deleteExpense(e.id))) back();
+  }, 'danger-outline');
+
+  /** A cost tapped in the calendar or the history of Funds: all that is written about it, and how to correct it. */
+  function costScreen() {
+    const e = store.expenses.find((x) => x.id === state.screen.id);
+    const to = state.screen.back;
+    const back = () => go({ name: to });
+    if (!e) return gone('Expense', back);
+    const loan = e.kind === 'loan';
+    return [header('Expense', back), h('main', { class: 'detail' }, h('dl', null,
+      row('Amount', fullMoney(e.amount)), row('Day', dayLabel(e.date, true)), row('Paid by', loan ? e.paidBy : 'The fund'),
+      row('Category', fundKind(e)), row('Notes', e.note),
+      loan ? row('Paid back', fullMoney(e.paidBack)) : null, loan ? row('Still to pay back', fullMoney(e.amount - e.paidBack)) : null, boxButton(correctButton(e))),
+    loan ? paybackLines(e) : null, deleteCostButton(e, back))];
+  }
+
+  let fix = '';                                            // the corrected amount being typed
+
+  /** Only the amount of a cost of Funds; nothing is paid back here. */
+  function correctScreen() {
+    const e = store.expenses.find((x) => x.id === state.screen.id);
+    const to = state.screen.back;
+    const back = () => go(to);
+    if (!e) return gone('Expense', () => go({ name: 'funds' }));
+    const loan = e.kind === 'loan';
+    return [header(`Correct what ${payerOf(e)} paid`, back), h('main', { class: 'form' },
+      h('dl', null, row('What', titleOf(e)), loan && e.paidBack ? row('Returned before', fullMoney(e.paidBack)) : null),
+      field(`${loan ? e.paidBy : 'The fund'} paid (TZS)`, h('input', { id: 'f-paid', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 45000 or 45k',
+        value: fix, oninput: (ev) => { fix = ev.target.value; } }), h('div', { class: 'error', id: 'e-paid' }))),
+    h('div', { class: 'savebar' }, button('Cancel', back, 'quiet'), button('Save', () => submitCorrection(e.id, back), 'primary'))];
+  }
+
+  async function submitCorrection(id, back) {
+    const e = store.expenses.find((x) => x.id === id);
+    const amount = parseMoney(fix);
+    const most = e && e.kind === 'fund' ? Math.max(e.amount, e.amount + fundSums(fundMoves()).left) : Infinity;      // what it took is there again
+    const problem = !e ? 'This was deleted on another device.' : !(amount > 0) ? 'Write the amount, for example 45000 or 45k.'
+      : e.kind === 'loan' && amount < e.paidBack ? `Not less than ${group(e.paidBack)}: that is already returned.`
+        : amount > most ? `The fund can only pay ${group(most)}.` : '';
+    if (problem) { document.getElementById('e-paid').textContent = problem; return; }
+    try {
+      await saveExpense(normalizeExpense({ ...e, amount, updatedAt: new Date().toISOString() }));
+    } catch (err) {
+      await tell('Not saved', 'Could not save. Try again.');
+      return;
+    }
+    back();
+    toast('Saved');
   }
 
   let returning = false;                                   // a double tap must not pay it back twice
@@ -715,8 +812,8 @@
     }
   }
 
-  /** The history of fully paid back costs: small lines, tap one to check or change it. */
-  const fundHistoryScreen = () => extraHistoryPage(loans().map(asExtra), editExtra, () => go({ name: 'funds' }));
+  /** The history of fully paid back costs: small lines, tap one for its details. */
+  const fundHistoryScreen = () => extraHistoryPage(loans().map(asExtra), (x) => seeCost(x, 'fundHistory'), () => go({ name: 'funds' }));
 
   // ---------------------------------------------------------------- Peace and Shubila: the split and the balance (decision 96)
   // Split of a booking, once all its expenses are written (`closed`): what is left goes 30% to Peace, the rest to Shubila. The part
@@ -724,6 +821,8 @@
   // Balance: each one keeps the money they got, minus the expenses they paid, minus their own part; the difference is owed.
 
   const partId = (b) => 'part-' + b.id;
+  /** The expenses written in a booking, without the part of Peace the app worked out. */
+  const writtenOf = (b) => expensesOf(b.id).filter((e) => e.id !== partId(b));
   /** 'Shubby' and 'Shubila' are the same person; '' = somebody else or not written. */
   const personOf = (name) => (/^peace/i.test(name) ? PEACE : /^shub/i.test(name) ? PAYERS[0] : '');
   const signed = (n) => (n < 0 ? '−' : '') + group(Math.abs(n));
@@ -759,12 +858,12 @@
   const unknownPayments = (b) => (b.startDate < BALANCE_START ? [] : paymentsOf(b).filter((p) => !personOf(p.to)));
 
   /** The box "Booking checklist": what is done, what is missing with its button. */
-  function stepsBox(b) {
+  function stepsBox(b, look) {
     if (!hasSteps(b)) return null;
     const due = dueOf(b);
     const step = (done, text, label, action, cls = 'primary') => h('div', { class: 'step' + (done ? ' done' : '') },
       h('span', { class: 'step-mark', 'aria-hidden': 'true' }, done ? '✓' : ''), h('span', null, text),
-      done ? null : button(label, action, cls));
+      done || look ? null : button(label, action, cls));
     const s = splitOf(b);
     const counted = b.startDate >= BALANCE_START && !waitingFor(b);
     return chartCard('Booking checklist', '',
@@ -775,7 +874,7 @@
         noPrice(b) ? null : h('p', { class: 'chart-note' }, `${signed(priceOf(b))} − ${signed(s.spent)} of expenses = ${signed(s.left)} to share.`),
         h('p', { class: 'chart-note' }, b.startDate < BALANCE_START ? 'Already in the start amount of S&P.'
           : counted ? 'It is in the balance (S&P).' : 'Not in the balance yet: finish the steps above.'),
-        button('Expenses are not finished', () => reopenExpenses(b), 'secondary')]
+        look ? null : button('Expenses are not finished', () => reopenExpenses(b), 'secondary')]
         : h('p', { class: 'chart-note' }, 'When every step is done, the app shares the money and changes the balance in S&P.'));
   }
 
@@ -848,17 +947,16 @@
     const s = splitOf(b);
     const got = paymentsOf(b).filter((p) => personOf(p.to) === PEACE).reduce((n, p) => n + p.amount, 0);
     const paid = sum(s.costs.filter((e) => e.paidBy === PEACE));
-    return { date: b.startDate, b, amount: got - paid - s.peace, text: `Peace got ${group(got)}, paid ${group(paid)}, own part ${group(s.peace)}` };
+    return { date: b.startDate, b, amount: got - paid - s.peace };
   }
 
-  /** The balance, seen from Shubila: above 0, Peace owes her. `rows` = what moved it, newest first; `waiting` = bookings not in it yet. */
+  /** The balance, seen from Shubila: above 0, Peace owes her. `rows` = what moved it, newest first. */
   function balance() {
     const ours = state.bookings.filter((b) => b.startDate >= BALANCE_START && (priceOf(b) || expensesOf(b.id).length)).sort(byDate).reverse();
     const rows = ours.filter((b) => !waitingFor(b)).map(shareRow);
     const gives = store.expenses.filter(isGive).map((e) => ({ date: e.date, e, amount: e.paidBy === PEACE ? -e.amount : e.amount }));
     const all = [...rows, ...gives].sort((a, b) => b.date.localeCompare(a.date));
-    return { rows: all, total: all.reduce((n, r) => n + r.amount, BALANCE_OPENING),
-      waiting: ours.filter((b) => waitingFor(b) && (b.closed || b.startDate <= state.today)) };
+    return { rows: all, total: all.reduce((n, r) => n + r.amount, BALANCE_OPENING) };
   }
 
   const owesText = (total) => (total > 0 ? 'Peace owes Shubila' : total < 0 ? 'Shubila owes Peace' : 'Nobody owes anything');
@@ -867,57 +965,58 @@
 
   const shareView = { month: '', day: '' };
 
-  /** The S&P tab (Shubila and Peace): who owes whom, and a calendar of the bookings and payments behind it. */
+  /** The S&P tab (Shubila and Peace): who owes whom, and a calendar of what moved it. Only "Write money given" writes; the rest is to look at, and money given can be deleted. */
   function balanceScreen() {
-    const { rows, total, waiting } = balance();
-    const toBooking = (b) => go({ name: 'detail', id: b.id, from: 'balance' });
-    const amount = (n) => (n > 0 ? '+' : '') + signed(n);
+    const { rows, total } = balance();
     const month = shareView.month || state.today.slice(0, 7);
-    const last = waiting[waiting.length - 1];                // the oldest one: the first to finish
     const inMonth = rows.filter((r) => r.date.startsWith(month));
     const totalOf = (list) => list.reduce((n, r) => n + r.amount, 0);
+    const gaveBy = (who) => sum(inMonth.filter((r) => r.e && r.e.paidBy === who).map((r) => r.e));
     const atEnd = BALANCE_OPENING + totalOf(rows.filter((r) => r.date.slice(0, 7) <= month));
-    const at = (day) => ({ done: rows.filter((r) => r.b && r.date === day), open: waiting.filter((b) => b.startDate === day), given: rows.filter((r) => r.e && r.date === day) });
+    const at = (day) => ({ owed: [...(day === BALANCE_START ? [{ amount: BALANCE_OPENING }] : []), ...rows.filter((r) => r.b && r.date === day)],
+      given: rows.filter((r) => r.e && r.date === day) });
+    const side = (n) => (n > 0 ? 'owes-peace' : n < 0 ? 'owes-shubila' : '');
     return [header('S&P'), h('main', { class: 'funds' },
       balanceHero(total),
-      h('p', { class: 'muted' }, '+ is more for Peace to give to Shubila, − is less.'),
-      button('Write money given', () => openGive(null), 'primary'),
-      last ? line([dot('open'), `Not counted yet: ${count(waiting.length, 'booking')}`], `Tap to see the oldest: ${dayLabel(last.startDate, true)}`, '›', '', () => {
-        shareView.month = last.startDate.slice(0, 7);
-        shareView.day = last.startDate;
-        redrawKeepingPlace();
-        document.querySelector('.day.selected').scrollIntoView({ block: 'center' });
-      }) : null,
+      button('Write money given', () => openGive(), 'primary'),
       monthCalendar(shareView, (day) => {
-        const { done, open, given } = at(day);
-        const start = day === BALANCE_START;
-        if (!done.length && !open.length && !given.length && !start) return null;
-        const n = totalOf([...done, ...given]);
-        const marks = [done.length && 'done', open.length && 'open', given.length && 'given', start && 'start'].filter(Boolean);
-        return { text: done.length || given.length ? (n > 0 ? '+' : n < 0 ? '−' : '') + chartMoney(Math.abs(n)) : '', cls: n > 0 ? '' : 'less', marks,
-          label: [done.length && `${done.length} counted`, open.length && `${open.length} not counted yet`, given.length && 'money given', start && 'start'].filter(Boolean).join(', ') };
-      }, [['done', 'Counted'], ['open', 'Not counted yet'], ['given', 'Money given']], (day) => {
-        const { done, open, given } = at(day);
+        const { owed, given } = at(day);
+        if (!owed.length && !given.length) return null;
+        const n = totalOf(owed);
+        const gave = sum(given.map((r) => r.e));
+        return { text: chartMoney(owed.length ? Math.abs(n) : gave), cls: owed.length ? side(n) : 'given', marks: [side(n), given.length && 'given'].filter(Boolean),
+          label: [owed.length && `${owesText(n)} ${fullMoney(Math.abs(n))}`, given.length && `money given ${fullMoney(gave)}`].filter(Boolean).join(', ') };
+      }, [['owes-peace', 'Peace owes Shubila'], ['owes-shubila', 'Shubila owes Peace'], ['given', 'Money given']], (day) => {
+        const { owed, given } = at(day);
         const lines = [
-          ...open.map((b) => line([dot('open'), b.clientName || b.service], `${rangeLabel(b)} · Not counted yet: ${waitingFor(b)}`, '', '', () => toBooking(b))),
-          ...done.map((r) => line([dot('done'), r.b.clientName || r.b.service], `${rangeLabel(r.b)} · ${r.text}`, amount(r.amount), r.amount > 0 ? 'out' : 'in', () => toBooking(r.b))),
-          ...given.map((r) => line([dot('given'), `${r.e.paidBy} gave money`], dayLabel(r.date, true) + (r.e.note ? ` · ${r.e.note}` : ''), amount(r.amount), r.amount > 0 ? 'out' : 'in', () => openGive(r.e))),
-          day === BALANCE_START ? h('div', { class: 'hist-line' }, h('span', { class: 'hist-what' }, dot('start'), 'Start', h('small', null, `All before ${dayLabel(BALANCE_START, true)}`)),
-            h('b', { class: 'out' }, amount(BALANCE_OPENING))) : null].filter(Boolean);
+          ...owed.map(({ b, amount }) => line(b ? b.clientName || b.service : `Before ${dayLabel(BALANCE_START, true)}`, owesText(amount), group(Math.abs(amount)), side(amount),
+            b && (() => go({ name: 'detail', id: b.id, from: 'balance' })))),
+          ...given.map(({ e }) => line(`${e.paidBy} gave money`, e.note, group(e.amount), 'given', () => go({ name: 'gift', id: e.id })))];
         return lines.length ? lines : h('p', { class: 'muted' }, 'Nothing this day.');
       }),
       month >= BALANCE_START.slice(0, 7) ? chartCard(monthName(month), '',
-        h('div', { class: 'totals' }, tile('Bookings counted', amount(totalOf(inMonth.filter((r) => r.b)))), tile('Money given', amount(totalOf(inMonth.filter((r) => r.e))))),
+        h('div', { class: 'totals' }, tile('Peace gave', chartMoney(gaveBy(PEACE))), tile('Shubila gave', chartMoney(gaveBy(PAYERS[0])))),
         h('div', { class: 'totals' }, tile(`${owesText(atEnd)} (end of the month)`, fullMoney(Math.abs(atEnd))))) : null)];
+  }
+
+  /** Money given, tapped in the calendar of S&P: its details and Delete. */
+  function giftScreen() {
+    const e = store.expenses.find((x) => x.id === state.screen.id);
+    const back = () => go({ name: 'balance' });
+    if (!e) return gone('Money given', back);
+    return [header('Money given', back), h('main', { class: 'detail' }, h('dl', null,
+      row('Who gave it', e.paidBy), row('Amount', fullMoney(e.amount)), row('Day', dayLabel(e.date, true)), row('Notes', e.note)),
+    button('Delete', async () => {
+      if (await sureDelete('Delete this money given?', `${fullMoney(e.amount)} · ${dayLabel(e.date, true)}. The balance changes.`, () => deleteExpense(e.id))) back();
+    }, 'danger-outline'))];
   }
 
   // ---- the form of money one gave the other
 
   let gift = null;
 
-  function openGive(e) {
-    gift = e ? { ...e, amountText: String(e.amount) }
-      : { id: '', date: state.today, amountText: '', note: '', paidBy: balance().total < 0 ? PAYERS[0] : PEACE };
+  function openGive() {
+    gift = { date: state.today, amountText: '', note: '', paidBy: balance().total < 0 ? PAYERS[0] : PEACE };
     go({ name: 'giveForm', back: state.screen });
   }
 
@@ -928,33 +1027,30 @@
     const g = gift;
     const back = () => { const to = state.screen.back; gift = null; go(to); };
     const { total } = balance();
-    const all = !g.id && (g.paidBy === PEACE ? total : -total);            // offered only to the one who owes
-    return [header(g.id ? 'Edit money given' : 'Money given', back), h('main', { class: 'form' },
+    const all = g.paidBy === PEACE ? total : -total;            // offered only to the one who owes
+    return [header('Money given', back), h('main', { class: 'form' },
       field('Who gave it?', whoButtons(g.paidBy, (who) => { g.paidBy = who; render(); }),
         h('p', { class: 'muted' }, `${g.paidBy} gave it to ${g.paidBy === PEACE ? PAYERS[0] : PEACE}.`)),
       field('Amount (TZS)', h('input', { id: 'f-amount', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 45000 or 45k',
         value: g.amountText, oninput: (ev) => { g.amountText = ev.target.value; } }),
       [h('div', { class: 'error', id: 'e-amount' }), all > 0 ? button(`All: ${group(all)}`, () => { g.amountText = String(all); render(); }, 'secondary') : null]),
       field('Day', h('input', { id: 'f-day', type: 'date', value: g.date, onchange: (ev) => { g.date = ev.target.value; } }), h('div', { class: 'error', id: 'e-day' })),
-      field('Notes', h('textarea', { id: 'f-note', rows: 3, value: g.note, placeholder: 'Anything else useful', oninput: (ev) => { g.note = ev.target.value; } })),
-      g.id ? button('Delete', async () => {
-        if (!await ask('Delete this money given?', `${fullMoney(g.amount)} · ${dayLabel(g.date, true)}`, [{ label: 'Yes, delete', value: true, cls: 'danger' }])) return;
-        await deleteExpense(g.id);
-        back();
-        toast('Deleted');
-      }, 'danger-outline') : null),
+      field('Notes', h('textarea', { id: 'f-note', rows: 3, value: g.note, placeholder: 'Anything else useful', oninput: (ev) => { g.note = ev.target.value; } }))),
     h('div', { class: 'savebar' }, button('Cancel', back, 'quiet'), button('Save', async () => {
+      if (g.saving) return;                                // a double tap must not add it twice
       const amount = parseMoney(g.amountText);
       if (!(amount > 0)) { document.getElementById('e-amount').textContent = 'Write the amount, for example 45000 or 45k.'; return; }
       if (!isDate(g.date) || g.date < BALANCE_START) { document.getElementById('e-day').textContent = `Choose ${dayLabel(BALANCE_START, true)} or later.`; return; }
       const now = new Date().toISOString();
-      if (!g.id) g.id = newId();                           // a double tap must not add it twice
+      g.saving = true;
       try {
-        await saveExpense(normalizeExpense({ id: g.id, date: g.date, amount, note: g.note, paidBy: g.paidBy, category: 'Money given', kind: 'give', createdAt: g.createdAt || now, updatedAt: now }));
+        await saveExpense(normalizeExpense({ id: newId(), date: g.date, amount, note: g.note, paidBy: g.paidBy, category: 'Money given', kind: 'give', createdAt: now, updatedAt: now }));
       } catch (e) {
+        g.saving = false;
         await tell('Not saved', 'Could not save. Try again.');
         return;
       }
+      Object.assign(shareView, { month: g.date.slice(0, 7), day: g.date });      // the calendar shows it
       back();
       toast('Saved');
     }, 'primary'))];
@@ -965,9 +1061,8 @@
   /** A new expense is for a booking (`bookingId`), for the Funds section (`kind` 'fund' or 'loan') or the owner's
    *  own (`kind` 'own'). Without a booking it has its own day. An expense of a booking stays in it: the form only reminds which one (decision 99). */
   function openExpense(expense, { bookingId = '', kind = 'fund', month = state.today.slice(0, 7) } = {}) {
-    draft = expense ? { ...expense, amountText: String(expense.amount), paidBackText: expense.kind === 'loan' && expense.paidBack ? String(expense.paidBack) : '',
-      newCategory: '', backDay: state.today }
-      : { id: '', date: month === state.today.slice(0, 7) ? state.today : month + '-01', backDay: state.today, amountText: '', paidBackText: '',
+    draft = expense ? { ...expense, amountText: String(expense.amount), newCategory: '' }
+      : { id: '', date: month === state.today.slice(0, 7) ? state.today : month + '-01', amountText: '',
         category: bookingId ? CATEGORIES[0] : kind === 'own' ? '' : FUND_KINDS[0], newCategory: '', note: '', bookingId, kind, paidBy: bookingId ? PEACE : PAYERS[0] };
     if ([EXTRA, OWN].includes(draft.category)) draft.category = draft.kind === 'own' ? '' : 'Other';
     go({ name: 'expenseForm', back: state.screen });          // where to go back to: the booking page, Funds or the month's page
@@ -975,7 +1070,7 @@
 
   /** Back to where the form was opened: on the month the expense has now. */
   const backTarget = () => {
-    const back = state.screen.back?.name === 'payBack' ? { name: 'funds' } : state.screen.back || { name: 'calendar' };
+    const back = state.screen.back || { name: 'calendar' };
     if (!draft || !isDate(draft.date)) return back;
     if (back.name === 'monthExpenses') return { ...back, month: draft.date.slice(0, 7) };
     return back;
@@ -990,7 +1085,9 @@
     const back = backTarget();
     const booking = findBooking(d.bookingId);
     const own = !booking && d.kind === 'own';
-    const options = booking ? categoryOptions().filter((c) => c !== PEACE || !booking.closed) : own ? ownKinds() : fundKinds();
+    // Peace is no choice (decision 103): the app works out her part. One written by hand before keeps it until the booking is shared.
+    const byHand = booking && !booking.closed && store.expenses.some((e) => e.id === d.id && e.category === PEACE);
+    const options = booking ? categoryOptions().filter((c) => c !== PEACE || byHand) : own ? ownKinds() : fundKinds();
     if (d.category !== NEW_OPTION && !options.includes(d.category)) d.category = own ? '' : 'Other';       // e.g. Peace, in a booking that is closed
     const select = h('select', {
       id: 'f-category',
@@ -1005,29 +1102,18 @@
       return button(label, () => { d.kind = kind; if (kind === 'loan') d.paidBy = label; render(); }, on ? 'active' : '', { 'aria-pressed': String(on) });
     };
     const dayInput = (id, key) => h('input', { id: 'f-' + id, type: 'date', value: d[key], onchange: (ev) => { d[key] = ev.target.value; } });
-    // asked only when more is paid back than before
-    const backDay = field('Day it was paid back', dayInput('backDay', 'backDay'), h('div', { class: 'error', id: 'e-backDay' }));
-    const showBackDay = () => { backDay.hidden = !(parseMoney(d.paidBackText) > (d.kind === 'loan' && d.id ? d.paidBack || 0 : 0)); };
-    showBackDay();
     return [header(d.id ? 'Edit expense' : 'New expense', () => go(back)), h('main', { class: 'form' },
       // no date for a booking's expense: it sits on the booking's start date
       booking ? h('dl', { class: 'for-booking' }, row('Booking', bookingLabel(booking))) : null,
       field('Amount (TZS)', h('input', { id: 'f-amount', type: 'text', inputmode: 'numeric', autocomplete: 'off',
         placeholder: 'e.g. 45000 or 45k', value: d.amountText, oninput: (ev) => { d.amountText = ev.target.value; } }),
       h('div', { class: 'error', id: 'e-amount' })),
-      booking ? field('Category', select, newCategory) : null,
+      booking ? field('Category', select, [newCategory, h('div', { class: 'error', id: 'e-category' })]) : null,
       booking && d.category !== PEACE ? field('Who paid?', whoButtons(d.paidBy, (who) => { d.paidBy = who; render(); })) : null,
       booking ? null : field('Day', dayInput('day', 'date'), h('div', { class: 'error', id: 'e-day' })),
       booking || own ? null : field('Who paid?', h('div', { class: 'segment payer' }, payer('fund', 'The fund'), PAYERS.map((who) => payer('loan', who))),
         h('p', { class: 'muted' }, d.kind === 'fund' ? 'It comes off the fund now.' : `The fund has to pay it back to ${d.paidBy}.`)),
       booking ? null : field('Category', select, [newCategory, h('div', { class: 'error', id: 'e-category' })]),
-      // only to correct what was paid back; new money goes back on the page "Pay back"
-      !booking && d.kind === 'loan' && d.id && d.paidBack ? field('Paid back so far (TZS)',
-        h('input', { id: 'f-paidBack', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'e.g. 0 or 100k',
-          value: d.paidBackText, oninput: (ev) => { d.paidBackText = ev.target.value; showBackDay(); } }),
-        [h('div', { class: 'error', id: 'e-paidBack' }),
-          (d.paybacks || []).map((p) => h('p', { class: 'muted' }, `${dayLabel(p.date, true)}: ${fullMoney(p.amount)}`)),
-          backDay]) : null,
       // the notes of a cost somebody paid first are its title in the boxes
       field('Notes', h('textarea', { id: 'f-note', rows: 3, autocomplete: 'off', value: d.note,
         placeholder: !booking && d.kind === 'loan' ? 'What it was, and anything else useful' : 'Anything else useful', oninput: (ev) => { d.note = ev.target.value; } })),
@@ -1035,7 +1121,14 @@
     h('div', { class: 'savebar' }, button('Cancel', () => go(back), 'quiet'), button('Save', submitExpense, 'primary'))];
   }
 
+  let savingExpense = false;                               // a double tap must not add it twice
   async function submitExpense() {
+    if (savingExpense) return;
+    savingExpense = true;
+    try { await saveDraft(); } finally { savingExpense = false; }
+  }
+
+  async function saveDraft() {
     const d = draft;
     const amount = parseMoney(d.amountText);
     const booking = findBooking(d.bookingId);
@@ -1046,30 +1139,17 @@
     const tooEarly = `The fund started on ${dayLabel(FUND_START, true)}. Choose that day or later.`;
     const dayProblem = booking ? '' : !isDate(d.date) ? 'Choose the day.' : d.kind === 'fund' && d.date < FUND_START ? tooEarly : '';
     if (dayProblem) { document.getElementById('e-day').textContent = dayProblem; return; }
-    const before = store.expenses.find((e) => e.id === d.id);
-    const own0 = before && !before.bookingId && before.kind === 'fund' ? before.amount : 0;      // already taken from the fund
-    if (!booking && d.kind === 'fund' && amount > own0 && amount > inFund() + own0) {
+    if (!booking && d.kind === 'fund' && amount > inFund()) {
       document.getElementById('e-amount').textContent = `${fundShort()} If somebody else paid, choose who under "Who paid?".`;
       return;
-    }
-    let paidBack = 0;
-    let paybacks = d.paybacks || [];
-    if (!booking && d.kind === 'loan') {
-      paidBack = parseMoney(d.paidBackText) || 0;
-      const problem = Number.isNaN(parseMoney(d.paidBackText)) ? 'Write the money paid back in numbers, for example 100k.'
-        : paidBack > amount ? 'Paid back cannot be more than the amount.' : '';
-      if (problem) { document.getElementById('e-paidBack').textContent = problem; return; }
-      const more = paidBack - Math.min(paidBack, d.paidBackBase || 0) - paybacks.reduce((n, p) => n + p.amount, 0);
-      if (more > inFund()) { document.getElementById('e-paidBack').textContent = fundShort(); return; }
-      if (more > 0) {
-        const dayWrong = !isDate(d.backDay) ? 'Choose the day.' : d.backDay < FUND_START ? tooEarly : '';
-        if (dayWrong) { document.getElementById('e-backDay').textContent = dayWrong; return; }
-        paybacks = [...paybacks, { date: d.backDay, amount: more }];
-      }
     }
     // a general expense needs its category; an older one without it may stay so
     if (own && !(d.category === NEW_OPTION ? cleanText(d.newCategory) : d.category || store.expenses.some((e) => e.id === d.id && isOwn(e)))) {
       document.getElementById('e-category').textContent = d.category === NEW_OPTION ? 'Write the category.' : 'Choose the category.';
+      return;
+    }
+    if (booking && d.category === NEW_OPTION && cleanText(d.newCategory).toLowerCase() === PEACE.toLowerCase()) {
+      document.getElementById('e-category').textContent = 'The part of Peace is worked out by the app. Write another category.';
       return;
     }
     let category = d.category === NEW_OPTION ? cleanText(d.newCategory) || 'Other' : d.category;
@@ -1078,7 +1158,7 @@
     if (own && !category) category = OWN;
     else if ([EXTRA, OWN, OWN_NAME].some((c) => c.toLowerCase() === category.toLowerCase())) category = 'Other';
     const now = new Date().toISOString();
-    const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack, paidBackBase: d.paidBackBase, paidBy: d.paidBy, paybacks, category, note: d.note, bookingId: booking || d.kind === 'loan' ? d.bookingId : '', kind: booking ? 'loan' : d.kind,
+    const expense = normalizeExpense({ id: d.id || newId(), date: d.date, amount, paidBack: 0, paidBackBase: d.paidBackBase, paidBy: d.paidBy, paybacks: d.paybacks || [], category, note: d.note, bookingId: booking || d.kind === 'loan' ? d.bookingId : '', kind: booking ? 'loan' : d.kind,
       createdAt: d.createdAt || now, updatedAt: now });
     try {
       await saveExpense(expense);
@@ -1095,7 +1175,7 @@
     if (back.name === 'funds') Object.assign(fundView, { month: expense.date.slice(0, 7), day: expense.date });      // the calendar shows it
     draft = null;
     go(back);
-    toast(!booking && expense.kind === 'loan' && expense.paidBack >= expense.amount ? 'Saved. Moved to history' : 'Saved');
+    toast('Saved');
   }
 
   async function confirmDeleteExpense() {
@@ -1116,7 +1196,7 @@
 
   /** Added to the question before a booking is deleted: what happens to its expenses. */
   function deleteNote(b) {
-    const list = expensesOf(b.id);
+    const list = writtenOf(b);
     if (!list.length) return '';
     const inFund = fundMoves().filter((m) => m.type === 'in' && m.e.bookingId === b.id).reduce((n, m) => n + m.amount, 0);
     return `Its ${count(list.length, 'expense')} (${fullMoney(sum(list))}) ${list.length === 1 ? 'is' : 'are'} deleted too.`
@@ -1129,8 +1209,8 @@
     for (const e of expensesOf(id)) await deleteExpense(e.id);
   }
 
-  /** Under the details of a booking: its expenses and what is left. */
-  function detail(b) {
+  /** Under the details of a booking: its expenses and what is left. `look` = opened from S&P, nothing can be changed. */
+  function detail(b, look) {
     const list = expensesOf(b.id);
     const spent = sum(list);
     const received = receivedOf(b);
@@ -1141,9 +1221,9 @@
         h('div', { class: 'totals' }, OWNER ? tile('Received', chartMoney(received)) : null, tile('Spent', chartMoney(spent - part)),
           OWNER && !part ? tile('Profit', chartMoney(received - spent)) : null),
         OWNER && part ? h('div', { class: 'totals' }, tile('For Peace', chartMoney(part)), tile('Profit', chartMoney(received - spent))) : null,
-        list.filter((e) => e.id !== partId(b)).map(expenseCard)] : h('p', { class: 'chart-note' }, 'No expenses for this booking yet.'),
-      button('Add an expense for this booking', () => openExpense(null, { bookingId: b.id, month: b.startDate.slice(0, 7) }), 'secondary')),
-    stepsBox(b)];
+        writtenOf(b).map((e) => expenseCard(e, look))] : h('p', { class: 'chart-note' }, 'No expenses for this booking yet.'),
+      look ? null : button('Add an expense for this booking', () => openExpense(null, { bookingId: b.id, month: b.startDate.slice(0, 7) }), 'secondary')),
+    stepsBox(b, look)];
   }
 
   /** The second bar of the villa's Money chart: what was spent in each month. */
@@ -1288,7 +1368,7 @@
 
   /** In the lower row of a booking box: the red box with the booking's expenses (the villa's own badge is shown by cardTop). */
   function cardBadges(b) {
-    const spent = sum(expensesOf(b.id));
+    const spent = sum(writtenOf(b));                       // the same as "Spent" on its page
     return spent > 0 ? h('span', { class: 'badge spent' }, shortMoney(spent)) : null;
   }
 
@@ -1300,8 +1380,8 @@
   window.villaExt = {
     dbName: OWNER ? 'shubbys_villa_ext' : undefined,     // the owner's page has its own copy of the bookings: NEVER rename
     title: OWNER ? "Shubby's Villa +" : undefined,
-    formScreens: ['expenseForm', 'giveForm', 'payBack'],
-    screens: { expenseForm: expenseFormScreen, funds: fundsScreen, fundHistory: fundHistoryScreen,
+    formScreens: ['expenseForm', 'giveForm', 'payBack', 'correct'],
+    screens: { expenseForm: expenseFormScreen, funds: fundsScreen, fundHistory: fundHistoryScreen, cost: costScreen, correct: correctScreen, gift: giftScreen,
       balance: balanceScreen, giveForm: giveFormScreen, payBack: payBackScreen,
       ...(OWNER ? { monthExpenses: monthExpensesScreen } : {}) },
     afterSync,
