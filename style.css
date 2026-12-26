@@ -103,6 +103,8 @@ body.with-tabs main { padding-bottom: calc(var(--tabs) + 100px); }
 }
 
 .top h1 { font-size: 22px; }
+.top .back { flex: none; white-space: nowrap; }
+.top-version { margin-left: auto; flex: none; color: var(--muted); font-size: 12px; }
 
 .tabs {
   position: fixed;
@@ -566,6 +568,7 @@ main.form { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
 .fund-hero small { font-size: 15px; font-weight: 700; }
 .fund-hero b { font-size: 38px; line-height: 1.15; }
 .fund-hero span { font-size: 14px; opacity: 0.85; }
+.fund-hero.owed { background: var(--surface); color: var(--text); border: 1px solid var(--line); }
 .fund-hero.low { background: var(--due-bg); color: var(--due); }
 .hist-line b.in { color: var(--paid); }
 .hist-line b.out { color: var(--due); }

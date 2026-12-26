@@ -721,11 +721,15 @@ function refresh() {
   } else render();
 }
 
+const versionText = () => (state.version ? 'Version ' + state.version : '');
+
+/** The version is in the top right corner of every screen. */
 function header(title, back, action) {
   return h('header', { class: 'top' },
     back ? button('‹ Back', back, 'back') : null,
     h('h1', null, title),
-    action);
+    action,
+    h('small', { class: 'top-version' }, versionText()));
 }
 
 function tabBar() {
@@ -2010,8 +2014,8 @@ function showVersion(worker) {
     if (state.meta.appVersion && state.meta.appVersion !== e.data) toast('Updated');
     await setMeta('appVersion', e.data);
     if (state.screen.name === 'backup') render();
-    const shown = document.querySelector('.signin .version');      // do not redraw while she types
-    if (shown) shown.textContent = 'Version ' + e.data;
+    // do not redraw while she types
+    document.querySelectorAll('.signin .version, .top-version').forEach((el) => { el.textContent = versionText(); });
   };
   worker.postMessage({ type: 'version' }, [channel.port2]);
 }

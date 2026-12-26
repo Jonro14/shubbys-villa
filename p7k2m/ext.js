@@ -34,7 +34,7 @@
   const FUND_KINDS = ['Umeme', 'Supplies', 'Cleaning', 'Repairs', 'Other'];      // categories of what the fund pays, + own ones
   const PAYERS = ['Shubila', 'Peace'];                   // who can pay a cost first, to be paid back by the fund; the first one is the owner
   const backTo = (e) => 'Paid back to ' + e.paidBy;      // the line of the paybacks among the totals by category
-  const CATEGORIES = ['Fruit and drinks', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
+  const CATEGORIES = ['Fruits and drinks', 'Cleaning', 'Security', 'Peace', FUNDS, 'Other'];
   const EXTRA = 'Extra expenses';                       // category of every cost of the Funds section; not a choice
   const OWN = 'Monthly expenses';                       // stored category of the owner's own-money expenses without a category (all before v42): NEVER rename; not a choice
   const OWN_NAME = 'General Expenses';                  // the name she sees for them (decision 94)
@@ -77,7 +77,7 @@
     return out;
   }
 
-  const kindName = (category) => (/emerg.*umeme/i.test(category) ? FUNDS : /^household$/i.test(category) ? CATEGORIES[0] : category);      // old names, still stored
+  const kindName = (category) => (/emerg.*umeme/i.test(category) ? FUNDS : /^(household|fruits? (and|&) drinks?)$/i.test(category) ? CATEGORIES[0] : category);      // old names, still stored
 
   /** Fills defaults. Returns null if the record has no valid date or amount. */
   function normalizeExpense(raw) {
@@ -626,6 +626,14 @@
     lines(day)];
   }
 
+  /** What the fund still has to pay back, to both together. */
+  function owedHero(owed) {
+    const left = (list) => list.reduce((n, x) => n + x.amount - x.paidBack, 0);
+    return h('section', { class: 'fund-hero owed' },
+      h('small', null, 'Still to pay back'), h('b', null, fullMoney(left(owed))),
+      h('span', null, PAYERS.map((who) => `${who} ${group(left(owed.filter((x) => x.by === who)))}`).join(' · ')));
+  }
+
   function fundsScreen() {
     const moves = fundMoves();
     const f = fundSums(moves);
@@ -634,6 +642,7 @@
       h('section', { class: 'fund-hero' + (f.left < 0 ? ' low' : '') },
         h('small', null, 'In the fund now'), h('b', null, fullMoney(f.left)),
         h('span', null, `Started with ${fullMoney(FUND_OPENING)} on ${dayLabel(FUND_START, true)}`)),
+      owedHero(owed),
       h('div', { class: 'totals' }, tile('Put in', chartMoney(f.putIn)), tile('Spent', chartMoney(f.spent)), tile('Paid back', chartMoney(f.back))),
       h('p', { class: 'muted' }, 'Put in = the "Funds" expenses you write in the bookings.'),
       button('Add an expense', () => openExpense(null, { kind: 'fund' }), 'primary'),
